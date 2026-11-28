@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bookhoard</title>
+<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="icon" href="/static/icon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<script>
+  // apply saved theme before first paint (no flash)
+  // apply saved theme, accent colour, dark style and cover size before first paint (no flash)
+  try {
+    var d = document.documentElement, ls = localStorage;
+    d.dataset.theme = ls.getItem("bookhoard-theme") || "auto";
+    d.dataset.dark = ls.getItem("bookhoard-dark") || "black";
+    var v = JSON.parse(ls.getItem("bookhoard-accent-vars") || "{}");
+    for (var k in v) d.style.setProperty(k, v[k]);
+    var c = JSON.parse(ls.getItem("bookhoard-cover-vars") || "{}");
+    for (var k2 in c) d.style.setProperty(k2, c[k2]);
+  } catch (e) {}
+</script>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="#/library">
+      <img class="brand-mark" src="/static/logo-mark.png" alt="" width="44" height="44">
+      <span id="brand-name">Bookhoard</span>
+    </a>
+
+    <nav class="nav">
+      <a href="#/library" data-nav="library"><i>📚</i>Library <span class="count" id="nav-count"></span></a>
+      <a href="#/authors" data-nav="authors"><i>✒</i>Authors</a>
+      <a href="#/series" data-nav="series"><i>📖</i>Series</a>
+      <a href="#/discover" data-nav="discover"><i>🔎</i>Discover</a>
+      <a href="#/downloads" data-nav="downloads"><i>⬇</i>Downloads <span class="badge" id="dl-badge" hidden></span></a>
+    </nav>
+
+    <div class="side-section">
+      <div class="side-head">
+        <a href="#/shelves">Bookshelves</a>
+        <button class="icon-btn" id="new-shelf" title="New shelf" aria-label="New shelf">＋</button>
+      </div>
+      <div id="shelf-list" class="shelf-list"></div>
+    </div>
+
+    <div class="side-section">
+      <div class="side-head">
+        <span>Tags</span>
+        <span><button class="icon-btn" id="sync-tags" title="Refresh tags / covers from lubimyczytac.pl" aria-label="Refresh tags and covers from lubimyczytac.pl">⟳</button><button class="icon-btn" id="manage-tags" title="Manage tags" aria-label="Manage tags">✎</button></span>
+      </div>
+      <div id="tag-cloud" class="tag-cloud"></div>
+    </div>
+
+    <div class="side-foot">
+      <button class="ghost settings-link" id="settings-btn">⚙ Settings</button>
+    </div>
+  </aside>
+
+  <div class="scrim" id="scrim"></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="Menu">☰</button>
+      <div class="search">
+        <span>⌕</span>
+        <input id="search" type="search" placeholder="Search title, author, series, tag…" autocomplete="off">
+        <kbd>/</kbd>
+      </div>
+      <div class="top-actions">
+        <div class="seg" id="view-toggle">
+          <button data-view="grid" title="Grid">▦</button>
+          <button data-view="list" title="List">☰</button>
+        </div>
+        <label class="btn primary" title="Upload books">
+          ⇪ <span class="hide-sm">Upload</span>
+          <input type="file" id="upload" multiple hidden accept=".epub,.kepub,.mobi,.azw3,.fb2,.pdf,.djvu,.cbz,.txt">
+        </label>
+      </div>
+    </header>
+
+    <section id="view" class="view"></section>
+  </main>
+</div>
+
+<div class="bulkbar" id="bulkbar" hidden>
+  <span id="bulk-count"></span>
+  <select id="bulk-shelf"><option value="">Add to shelf…</option></select>
+  <button class="ghost" id="bulk-tag">Add tag</button>
+  <button class="ghost" id="bulk-sync-tags" title="Refresh tags / covers of the selected books from lubimyczytac.pl">Refresh from lubimyczytac</button>
+  <button class="ghost" id="bulk-merge" title="Combine the selected books into one entry with several files">Merge</button>
+  <button class="ghost" id="bulk-clear">Clear</button>
+</div>
+
+<div class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-panel" id="drawer-panel" role="dialog" aria-modal="true"></div>
+</div>
+
+<dialog id="modal"><form method="dialog" id="modal-body"></form></dialog>
+
+<div class="dropzone" id="dropzone"><div>Drop books to add them to your library</div></div>
+<div class="toasts" id="toasts"></div>
+
+<script src="/static/i18n-pl.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
