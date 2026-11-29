@@ -402,6 +402,7 @@ async function renderAuthorMissing(name, refresh = false) {
   if (!d.available) { host.innerHTML = `<div class="hint">${esc(t(d.reason || ""))}</div>`; return; }
   host.innerHTML = `<div class="row-head"><h2>${d.missing.length ? t("Books you don't have") + ` <small class="row-count">${d.missing.length}</small>` : "✓ " + t("You have every book lubimyczytac lists")}</h2>
       <button class="icon-btn" id="am-refresh" title="${esc(t("Check again"))}" style="margin-left:auto">⟳</button></div>
+    ${d.other_languages ? `<div class="hint" style="margin:-4px 0 10px">${esc(t("{0} editions in other languages are not shown (Settings → Polish books only).", d.other_languages))}</div>` : ""}
     ${d.missing.length ? `<div class="grid missing-grid">${d.missing.map((v) => missingCardHTML(v, name)).join("")}</div>` : ""}`;
   $("#am-refresh").onclick = () => renderAuthorMissing(name, true);
 }
@@ -2226,6 +2227,7 @@ async function renderServerSettings(stats) {
     ${setRow(t("Write metadata into EPUB files"), t("Off: Bookhoard keeps metadata in its database and your files stay untouched.") + " " + def("WRITE_EPUB_METADATA", yes(cfg.WRITE_EPUB_METADATA.default)), toggleHTML("sv-WRITE_EPUB_METADATA", cfg.WRITE_EPUB_METADATA.value))}
     ${setRow(t("Show missing volumes in series"), t("Series pages list the volumes you don't have (from lubimyczytac); click one to search for it.") + " " + def("SHOW_MISSING_VOLUMES", yes(cfg.SHOW_MISSING_VOLUMES.default)), toggleHTML("sv-SHOW_MISSING_VOLUMES", cfg.SHOW_MISSING_VOLUMES.value))}
     ${setRow(t("Show missing books on author pages"), t("Author pages list the author's books you don't have (from lubimyczytac); click one to search for it.") + " " + def("SHOW_MISSING_AUTHOR_BOOKS", yes(cfg.SHOW_MISSING_AUTHOR_BOOKS.default)), toggleHTML("sv-SHOW_MISSING_AUTHOR_BOOKS", cfg.SHOW_MISSING_AUTHOR_BOOKS.value))}
+    ${setRow(t("Polish books only"), t("Missing books leave out English and other foreign-language editions listed on lubimyczytac.") + " " + def("MISSING_POLISH_ONLY", yes(cfg.MISSING_POLISH_ONLY.default)), toggleHTML("sv-MISSING_POLISH_ONLY", cfg.MISSING_POLISH_ONLY.value))}
     ${setRow(t("Find author photos automatically"), t("In the background, look up a portrait and bio for every author: lubimyczytac first, then Wikidata/Wikimedia Commons and Open Library.") + " " + def("AUTO_AUTHOR_PHOTOS", yes(cfg.AUTO_AUTHOR_PHOTOS.default)), toggleHTML("sv-AUTO_AUTHOR_PHOTOS", cfg.AUTO_AUTHOR_PHOTOS.value))}
     ${setRow(t("Look for sharper covers"), t("When lubimyczytac brings a cover (max 352×500), also check Google Books and Open Library for the same ISBN and keep the sharpest.") + " " + def("HIRES_COVERS", yes(cfg.HIRES_COVERS.default)), toggleHTML("sv-HIRES_COVERS", cfg.HIRES_COVERS.value))}
     ${setRow(t("Save covers in e-book files"), t("When you change a cover (or lubimyczytac brings one), it is also written into the EPUB/KEPUB, so KOReader and the Kobo show it.") + " " + def("WRITE_COVER_TO_FILES", yes(cfg.WRITE_COVER_TO_FILES.default)), toggleHTML("sv-WRITE_COVER_TO_FILES", cfg.WRITE_COVER_TO_FILES.value))}

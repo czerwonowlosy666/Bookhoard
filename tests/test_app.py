@@ -1465,20 +1465,79 @@ def test_author_missing_books(monkeypatch):
         c.delete("/api/settings?key=SHOW_MISSING_AUTHOR_BOOKS", headers=AUTH)
 
 
-def test_search_author_books_keeps_only_that_author(monkeypatch):
+def _lc_card(bid, title, author, cycle=None):
+    """A search result card in lubimyczytac's current markup (Nov 2026)."""
+    cyc = (f'<div class="book-card__detail book-card__detail--cycle"> Cykl:<a class="book-card__highlighted '
+           f'book-card__highlighted--link" href="/cykl/9/x"> {cycle}</a></div>') if cycle else ""
+    return (f'<div class="book-card book-card--l " id="listBookElement{bid}" data-book-id="{bid}"><div class="book-card__primary">'
+            f'<div class="book-card__cover-wrapper"><form class="formToHref book-card__cover-link" action="/ksiazka/{bid}/x" method="post">'
+            f'<img class="book-card__cover-image" src="https://s.lubimyczytac.pl/upload/books/{bid}-170x243.jpg"></form></div>'
+            f'<div class="book-card__info-box"><a class="book-card__title" title="{title}" href="/ksiazka/{bid}/x"> {title} </a>'
+            f'<div class="book-card__author"><a href="https://lubimyczytac.pl/autor/1/x">{author}</a></div>{cyc}'
+            f'<div class="book-card__detail book-card__detail--rating"><div class="rating"><span class="rating__avarage">7,9</span></div></div>'
+            f'</div></div></div>')
+
+
+def test_search_author_books_reads_every_page(monkeypatch):
+    """Page 1 is the search page; further pages come from the endpoint behind "Następne"
+    (a GET with &page=N just returns page 1 again)."""
+    import json as _json
     from bs4 import BeautifulSoup
-    pages = {
-        1: '<div id="ksiazki"><div><a href="/ksiazka/1/a">A</a><a href="/autor/1/x">Jan Nowak</a></div>'
-           '<div><a href="/ksiazka/2/b">B</a><a href="/autor/2/y">Ktoś Inny</a></div></div>',
-        2: '<div id="ksiazki"></div>',
-    }
-    seen = []
+    pager = ('<ul id="buttonPaginationListP"><li><input class="paginationList__input jsPagerInput" value="1" '
+             'type="number" min="1" max="3" data-maxpage="3"></li><li class="paginationList__info"> z <span>3</span></li></ul>')
+    page1 = (f'<div id="ksiazkiPaginator"><div id="ksiazki">{_lc_card(1, "Ostatnie życzenie", "Jan Nowak", "Wiedźmin (tom\n1)")}'
+             f'{_lc_card(2, "Cudza", "Ktoś Inny")}</div>{pager}</div><div class="sidebar">{_lc_card(99, "Polecamy", "Jan Nowak")}</div>')
+    later = {2: _lc_card(3, "Krew elfów", "Jan Nowak"), 3: _lc_card(4, "Warbreaker", "Jan Nowak")}
+    gets, posts = [], []
+
     def fake_get(url):
-        p = int(url.rsplit("page=", 1)[1]); seen.append(p)
-        return BeautifulSoup(pages[p], "lxml")
+        gets.append(url)
+        return BeautifulSoup(page1, "lxml")
+
+    class Resp:
+        def __init__(self, html): self.html = html
+        def raise_for_status(self): pass
+        def json(self): return {"code": "OK", "data": {"content": f'<div id="ksiazki">{self.html}</div>'}}
+
+    class Sess:
+        def post(self, url, data=None, **kw):
+            posts.append((url, dict(data)))
+            return Resp(later[int(data["page"])])
+
     monkeypatch.setattr(lubimyczytac, "_get", fake_get)
+    monkeypatch.setattr(lubimyczytac.http, "session", lambda: Sess())
+    monkeypatch.setattr(lubimyczytac.config, "LC_REQUEST_DELAY", 0)
     out = lubimyczytac.search_author_books("Jan Nowak")
-    assert [b["title"] for b in out] == ["A"] and seen == [1]
+    assert [b["title"] for b in out] == ["Ostatnie życzenie", "Krew elfów", "Warbreaker"]
+    assert out[0]["series"] == "Wiedźmin (tom 1)" and out[0]["rating"] == 7.9 and out[0]["cover_url"].endswith("1-170x243.jpg")
+    assert len(gets) == 1 and "page=" not in gets[0]
+    assert [p[1]["page"] for p in posts] == [2, 3] and posts[0][0].endswith("/searcher/getNextResults/ksiazki")
+    assert posts[0][1]["phrase"] == "Jan Nowak" and posts[0][1]["listId"] == "ksiazki"
+
+
+def test_author_missing_skips_other_languages(monkeypatch):
+    from app import author_books
+    assert author_books.title_language("Rhythm of War") == "foreign"
+    assert author_books.title_language("Sorceleur T7: La Dame du lac Wiedźmin Pani Jeziora przekład francuski") == "foreign"
+    assert author_books.title_language("Do gwiazd") == "pl" and author_books.title_language("Krew i ogień") == "pl"
+    assert author_books.title_language("Warbreaker") is None
+    cards = [{"id": str(i), "title": t, "authors": ["Brandon Test"], "url": f"https://lubimyczytac.pl/ksiazka/{i}/x",
+              "cover_url": None, "series": None} for i, t in enumerate(
+        ["Droga Królów", "Rhythm of War", "Warbreaker", "Legion", "Bastille vs. the Evil Librarians"], start=500)]
+    monkeypatch.setattr(lubimyczytac, "search_author_books", lambda n, max_pages=20: cards)
+    looked = []
+    monkeypatch.setattr(lubimyczytac, "book_language", lambda url: looked.append(url) or ("en" if "/502/" in url else "pl"))
+    c = client()
+    r = c.get("/api/authors/missing?name=Brandon Test", headers=AUTH).json
+    assert [b["title"] for b in r["missing"]] == ["Droga Królów", "Legion"] and r["other_languages"] == 3
+    assert len(looked) == 2  # only the titles that don't tell (Warbreaker, Legion)
+    author_books.missing("Brandon Test", refresh=True)
+    assert len(looked) == 2  # languages are remembered
+    c.put("/api/settings", json={"MISSING_POLISH_ONLY": False}, headers=AUTH)
+    try:
+        assert len(c.get("/api/authors/missing?name=Brandon Test", headers=AUTH).json["missing"]) == 5
+    finally:
+        c.delete("/api/settings?key=MISSING_POLISH_ONLY", headers=AUTH)
 
 
 def test_shelfmark_thumbnails_with_url_base_and_fallback(monkeypatch):

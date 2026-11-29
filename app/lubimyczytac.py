@@ -5,6 +5,7 @@ The site has no API, so this parses HTML. It relies mostly on stable hooks
 rather than CSS class names, so it survives cosmetic redesigns.
 """
 import json
+import logging
 import re
 import threading
 import time
@@ -17,18 +18,15 @@ from bs4 import BeautifulSoup
 from . import http
 from .config import config
 
+log = logging.getLogger(__name__)
+
 BASE = "https://lubimyczytac.pl"
 _rate_lock = threading.Lock()
 _last_request = 0.0
 
 
 def _get(url: str) -> BeautifulSoup:
-    global _last_request
-    with _rate_lock:  # be polite: serialise and space out requests
-        wait = config.LC_REQUEST_DELAY - (time.time() - _last_request)
-        if wait > 0:
-            time.sleep(wait)
-        _last_request = time.time()
+    _wait()
     r = http.get(url, timeout=25)
     return BeautifulSoup(r.text, "lxml")
 
@@ -186,16 +184,59 @@ def search_html(query: str, limit: int = 12) -> list[dict]:
     return parse_cards(soup.find(id="ksiazki") or soup, limit)
 
 
-def search_author_books(name: str, max_pages: int = 5) -> list[dict]:
-    """Books of an author as lubimyczytac's search lists them (a few result pages).
+def _wait() -> None:
+    global _last_request
+    with _rate_lock:  # be polite: serialise and space out requests
+        wait = config.LC_REQUEST_DELAY - (time.time() - _last_request)
+        if wait > 0:
+            time.sleep(wait)
+        _last_request = time.time()
+
+
+def _search_page(phrase: str, page: int) -> BeautifulSoup:
+    """Result page N of the book search. Page 1 is the normal page; the following ones come from the
+    same endpoint the site's own "Następne" button calls (a plain GET with &page= returns page 1 again)."""
+    if page == 1:
+        return _get(f"{BASE}/szukaj/ksiazki?phrase={quote_plus(phrase)}")
+    _wait()
+    r = http.session().post(f"{BASE}/searcher/getNextResults/ksiazki", timeout=25,
+                            data={"page": page, "listId": "ksiazki", "phrase": phrase, "paginatorType": "Standard"},
+                            headers={"X-Requested-With": "XMLHttpRequest", "Referer": f"{BASE}/szukaj/ksiazki"})
+    r.raise_for_status()
+    try:
+        html = ((r.json() or {}).get("data") or {}).get("content") or ""
+    except ValueError:
+        html = r.text
+    return BeautifulSoup(html, "lxml")
+
+
+def _max_page(soup: BeautifulSoup) -> int:
+    el = soup.select_one("[data-maxpage]")
+    try:
+        return int(el["data-maxpage"]) if el is not None else 1
+    except (ValueError, KeyError):
+        return 1
+
+
+def search_author_books(name: str, max_pages: int = 20) -> list[dict]:
+    """Books of an author as lubimyczytac's search lists them (all result pages, up to max_pages).
 
     lubimyczytac asks robots not to crawl its per-author catalogue (/katalog/ksiazki?authors[]=…)
     or the fetchAuthorBooks endpoint, so this uses the public search instead and keeps the cards
     that name this author."""
     out, seen_ids = [], set()
     want = _norm(name)
+    last = max_pages
     for page in range(1, max_pages + 1):
-        soup = _get(f"{BASE}/szukaj/ksiazki?phrase={quote_plus(name)}&page={page}")
+        try:
+            soup = _search_page(name, page)
+        except Exception as e:
+            if page == 1:
+                raise
+            log.warning("lubimyczytac search page %d for %r failed: %s", page, name, e)
+            break  # keep what the earlier pages gave
+        if page == 1:
+            last = min(max_pages, _max_page(soup))
         cards = parse_cards(soup.find(id="ksiazki") or soup, limit=200)
         new = [c for c in cards if c["id"] not in seen_ids]
         if not new:
@@ -204,9 +245,20 @@ def search_author_books(name: str, max_pages: int = 5) -> list[dict]:
             seen_ids.add(c["id"])
             if any(_norm(a) == want for a in c["authors"]):
                 out.append(c)
-        if len(cards) < 10:  # last page
+        if page >= last:
             break
     return out
+
+
+def book_language(url: str) -> str | None:
+    """Language of one lubimyczytac book page ("pl", "en", or the label as written)."""
+    soup = _get(url)
+    txt = (_label_value(soup, "Język:") or "").lower()
+    if "pol" in txt:
+        return "pl"
+    if "ang" in txt:
+        return "en"
+    return txt[:20] or None
 
 
 SERIES_TOM = re.compile(r"\(tom\s*([\d.,]+)(?:\s*-\s*([\d.,]+))?\)", re.I)

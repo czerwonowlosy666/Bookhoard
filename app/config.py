@@ -43,6 +43,7 @@ class Config:
     SHOW_MISSING_VOLUMES = _bool("SHOW_MISSING_VOLUMES", True)
     # author pages list the author's books you don't have yet (from lubimyczytac's search)
     SHOW_MISSING_AUTHOR_BOOKS = _bool("SHOW_MISSING_AUTHOR_BOOKS", True)
+    MISSING_POLISH_ONLY = _bool("MISSING_POLISH_ONLY", True)  # skip English/other-language editions
     # which lubimyczytac labels become tags: "categories" (genres only) or "all" (genres + reader tags)
     LC_TAG_SOURCE = os.environ.get("LC_TAG_SOURCE", "categories").lower()
     # keep only genre tags (see app/genres.py) from lubimyczytac and from files' own metadata

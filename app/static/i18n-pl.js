@@ -234,6 +234,9 @@ window.I18N_PL = {
   "Nothing changes until you click Repair.": "Nic się nie zmieni, dopóki nie klikniesz Napraw.", "If a book is actually fine, click Ignore.": "Jeśli książka jest w porządku, kliknij Ignoruj.",
   "Repair selected": "Napraw zaznaczone", "Merge tag spellings": "Scal pisownię tagów", "Repairing…": "Naprawiam…",
   "none – current tags will be removed": "brak – obecne tagi zostaną usunięte",
+  "{0} editions in other languages are not shown (Settings → Polish books only).": "Pominięto wydania w innych językach: {0} (Ustawienia → Tylko polskie książki).",
+  "Polish books only": "Tylko polskie książki",
+  "Missing books leave out English and other foreign-language editions listed on lubimyczytac.": "Brakujące książki pomijają wydania angielskie i inne obcojęzyczne z lubimyczytac.",
   "Proposed fixes": "Proponowane poprawki", "Review & repair": "Przejrzyj i napraw", "✓ Every book matches its files.": "✓ Każda książka zgadza się ze swoimi plikami.",
   "After repairing, use ✦ / “Match with lubimyczytac” to fill in details again — matches are now double-checked against the title and author.": "Po naprawie użyj ✦ / „Dopasuj z lubimyczytac”, aby ponownie uzupełnić dane — dopasowania są teraz sprawdzane z tytułem i autorem.",
 
