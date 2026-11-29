@@ -916,7 +916,9 @@ def test_shelfmark_login_with_user_and_password():
         r = c.post("/api/shelfmark/download", json={"token": tok}, headers=AUTH)
         assert r.status_code == 200 and st["logins"] == logins + 1
         assert st["posted"][-1]["title"] == "Lalka. Tom 2"
-        assert c.get(r.json and "/api/shelfmark/cover?p=/api/covers/x?url=aGVsbG8=", headers=AUTH).status_code == 200
+        cov = c.get("/api/shelfmark/search?q=lalka", headers=AUTH).json["results"][0]["cover_url"]
+        assert c.get(cov, headers=AUTH).status_code == 200
+        assert c.get("/api/shelfmark/cover?p=/api/covers/zzz?url=aGVsbG8=", headers=AUTH).status_code == 404  # not from Shelfmark
     finally:
         config.SHELFMARK_URL, config.SHELFMARK_API_KEY, config.SHELFMARK_USER, config.SHELFMARK_PASSWORD = old
         shelfmark._logged_in_as = None
@@ -1316,6 +1318,12 @@ def test_quick_match_title_authors_tags_only():
     assert b["tags"] == ["kryminał", "literatura faktu"]
     assert b["description"] == "mój opis" and b["publisher"] == "X"  # untouched
     assert b["author_sort"].startswith("Bonda, Katarzyna")
+    # an edition without (usable) tags still removes all the old ones
+    db.update_book(bid, {"tags": ["stary tag", "inny"]})
+    b = c.post(f"/api/books/{bid}/lc/apply", json={"url": "https://lubimyczytac.pl/ksiazka/2/y",
+               "meta": {**meta, "tags": []}, "fields": ["title", "authors", "tags"]}, headers=AUTH).json
+    assert b["tags"] == []
+    library.delete_book(bid)
 
 
 def test_author_portraits_from_open_sources(monkeypatch):
@@ -1417,3 +1425,116 @@ def test_lc_book_with_several_authors():
     # only the meta tag knows the second author
     html2 = html.replace(', <a href="/autor/2/terry-pratchett">Terry Pratchett</a>', "")
     assert lubimyczytac.parse_book(html2, "u")["authors"] == ["Neil Gaiman", "Terry Pratchett"]
+
+
+def test_series_page_plain_text_cycle_label():
+    html = """<html><body><h1>Saga o ludziach lodu</h1>
+    <div class="b"><a href="/ksiazka/1/a">Zauroczenie</a><a href="/autor/1/m">Margit Sandemo</a><span>Cykl: Saga o ludziach lodu (tom 1)</span></div>
+    <div class="b"><a href="/ksiazka/2/b">Polowanie</a><a href="/autor/1/m">Margit Sandemo</a><span>Cykl: Saga o ludziach lodu (tom 2)</span></div>
+    <div class="b"><a href="/ksiazka/3/c">Obcy</a><a href="/autor/2/x">Ktoś</a><span>Cykl: Inna seria (tom 5)</span></div>
+    <div class="b"><a href="/ksiazka/4/d">Bez cyklu</a><a href="/autor/3/y">Ktoś</a></div></body></html>"""
+    vols = lubimyczytac.parse_series_page(html, "https://lubimyczytac.pl/cykl/55/saga")["volumes"]
+    assert [v["title"] for v in vols] == ["Zauroczenie", "Polowanie"]
+
+
+def test_author_missing_books(monkeypatch):
+    from app import author_books
+    for title, series, idx in (("Ostatnie życzenie", "Wiedźmin", 1), ("Narrenturm", "Trylogia husycka", 1)):
+        bid = library.import_file(make_epub(TMP / "amb" / f"{title}.epub", title, "Andrzej Sapkowski"), move=True)
+        db.update_book(bid, {"series": series, "series_index": idx})
+    cards = [
+        {"id": "1", "title": "Ostatnie życzenie", "authors": ["Andrzej Sapkowski"], "url": "u1", "cover_url": None, "series": "Wiedźmin (tom 1)"},
+        {"id": "2", "title": "Ostatnie życzenie", "authors": ["Andrzej Sapkowski"], "url": "u2", "cover_url": None, "series": "Wiedźmin (tom 1)"},
+        {"id": "3", "title": "Boży bojownicy", "authors": ["Andrzej Sapkowski"], "url": "u3", "cover_url": "c", "series": "Trylogia husycka (tom 2)"},
+        {"id": "4", "title": "Narrenturm (wyd. kolekcjonerskie)", "authors": ["Andrzej Sapkowski"], "url": "u4", "cover_url": None, "series": "Trylogia husycka (tom 1)"},
+        {"id": "5", "title": "Saga o wiedźminie", "authors": ["Andrzej Sapkowski"], "url": "u5", "cover_url": None, "series": "Wiedźmin (tom 1-7)"},
+        {"id": "6", "title": "Żmija", "authors": ["Andrzej Sapkowski"], "url": "u6", "cover_url": None, "series": None},
+    ]
+    calls = []
+    monkeypatch.setattr(lubimyczytac, "search_author_books", lambda n, max_pages=5: calls.append(n) or cards)
+    c = client()
+    r = c.get("/api/authors/missing?name=Andrzej Sapkowski", headers=AUTH).json
+    assert r["available"] and [b["title"] for b in r["missing"]] == ["Boży bojownicy", "Żmija"]
+    assert r["missing"][0]["series"] == "Trylogia husycka" and r["missing"][0]["index"] == 2
+    c.get("/api/authors/missing?name=Andrzej Sapkowski", headers=AUTH)
+    assert len(calls) == 1
+    c.put("/api/settings", json={"SHOW_MISSING_AUTHOR_BOOKS": False}, headers=AUTH)
+    try:
+        assert c.get("/api/authors/missing?name=Andrzej Sapkowski", headers=AUTH).json == {"enabled": False}
+    finally:
+        c.delete("/api/settings?key=SHOW_MISSING_AUTHOR_BOOKS", headers=AUTH)
+
+
+def test_search_author_books_keeps_only_that_author(monkeypatch):
+    from bs4 import BeautifulSoup
+    pages = {
+        1: '<div id="ksiazki"><div><a href="/ksiazka/1/a">A</a><a href="/autor/1/x">Jan Nowak</a></div>'
+           '<div><a href="/ksiazka/2/b">B</a><a href="/autor/2/y">Ktoś Inny</a></div></div>',
+        2: '<div id="ksiazki"></div>',
+    }
+    seen = []
+    def fake_get(url):
+        p = int(url.rsplit("page=", 1)[1]); seen.append(p)
+        return BeautifulSoup(pages[p], "lxml")
+    monkeypatch.setattr(lubimyczytac, "_get", fake_get)
+    out = lubimyczytac.search_author_books("Jan Nowak")
+    assert [b["title"] for b in out] == ["A"] and seen == [1]
+
+
+def test_shelfmark_thumbnails_with_url_base_and_fallback(monkeypatch):
+    import base64
+    from app import shelfmark
+    from app.config import config
+    from tests.fake_shelfmark import KEY, PNG, serve
+    st = {}
+    url, srv = serve(st)
+    old = (config.SHELFMARK_URL, config.SHELFMARK_API_KEY)
+    try:
+        config.SHELFMARK_URL, config.SHELFMARK_API_KEY = url, KEY
+        c = client()
+        # Shelfmark behind a URL_BASE ("/shelfmark/api/covers/...") – the fake serves it at /api/covers only,
+        # so the proxy has to fall back to the original image address carried in ?url=
+        orig = "https://covers.example/cover.jpg"
+        enc = base64.urlsafe_b64encode(orig.encode()).decode().rstrip("=")
+        preview = f"/shelfmark/api/covers/abc?url={enc}"
+        proxied = shelfmark._cover(preview)
+        assert proxied.startswith("/api/shelfmark/cover?")
+
+        class R:
+            status_code = 200
+            headers = {"Content-Type": "image/png"}
+            content = PNG
+        from app import http
+        fetched = []
+        monkeypatch.setattr(http.session(), "get", lambda u, **kw: fetched.append(u) or R())
+        r = c.get(proxied, headers=AUTH)
+        assert r.status_code == 200 and fetched == [orig]
+        # an outside preview is proxied too, but only once Shelfmark has handed it out
+        assert c.get("/api/shelfmark/cover?p=https://evil.example/x.png", headers=AUTH).status_code == 404
+        ext = shelfmark._cover("https://cdn.example/t.jpg")
+        assert c.get(ext, headers=AUTH).status_code == 200
+    finally:
+        config.SHELFMARK_URL, config.SHELFMARK_API_KEY = old
+        srv.shutdown()
+
+
+def test_repair_ignore():
+    """A false alarm can be hidden; it comes back when the book changes."""
+    c = client()
+    lib = Path(os.environ["LIBRARY_DIR"])
+    make_epub(lib / "Nowak, Jan/Plik - Nowak, Jan.epub", "Plik", "Jan Nowak", color=(70, 70, 70))
+    library.scan_library_once()
+    bk = db.book_to_dict(db.query("SELECT * FROM books WHERE title = 'Plik'")[0])
+    db.update_book(bk["id"], {"title": "Całkiem inny tytuł"})
+    r = c.get("/api/maintenance/repair", headers=AUTH).get_json()
+    assert bk["id"] in [x["book_id"] for x in r["books"]] and r["ignored"] == 0
+    c.post("/api/maintenance/repair/ignore", json={"book_ids": [bk["id"]]}, headers=AUTH)
+    r = c.get("/api/maintenance/repair", headers=AUTH).get_json()
+    assert bk["id"] not in [x["book_id"] for x in r["books"]] and r["ignored"] == 1
+    assert [x["book_id"] for x in c.get("/api/maintenance/repair?ignored=1", headers=AUTH).get_json()["books"]] == [bk["id"]]
+    db.update_book(bk["id"], {"title": "Jeszcze inny"})  # changed → warned again
+    assert bk["id"] in [x["book_id"] for x in c.get("/api/maintenance/repair", headers=AUTH).get_json()["books"]]
+    c.post("/api/maintenance/repair/ignore", json={"book_ids": [bk["id"]]}, headers=AUTH)
+    c.post("/api/maintenance/repair/ignore", json={"book_ids": [bk["id"]], "ignore": False}, headers=AUTH)
+    assert c.get("/api/maintenance/repair", headers=AUTH).get_json()["ignored"] == 0
+    library.delete_book(bk["id"])

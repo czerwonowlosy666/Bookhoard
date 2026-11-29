@@ -396,14 +396,19 @@ kbd { font: 11px var(--sans); border: 1px solid var(--line); border-radius: 6px;
 .discover-form input { flex: 1; min-width: 240px; font-size: 16px; padding: .7em 1.1em; border-radius: 99px; }
 .discover-form select { border-radius: 99px; }
 .results { display: flex; flex-direction: column; gap: 10px; }
-.result { display: grid; grid-template-columns: 56px 1fr auto; gap: 18px; align-items: center; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); transition: box-shadow .15s; }
+.result { display: grid; grid-template-columns: 72px 1fr auto; gap: 18px; align-items: center; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); transition: box-shadow .15s; }
 .result:hover { box-shadow: var(--shadow-sm); }
-.result .cover { width: 56px; border-radius: 4px; }
+.result .cover { width: 72px; border-radius: 5px; }
+.result .cover img { transition: transform .2s; }
+.result:hover .cover img.loaded { transform: scale(1.04); }
 .result .t { font-weight: 700; font-size: 16px; letter-spacing: -.01em; }
 .result .a { color: var(--ink-2); font-size: 14px; }
 .result .meta { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
 .tagline { display: flex; gap: 5px; margin-top: 7px; flex-wrap: wrap; }
 .tagline span { font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 6px; background: var(--surface-2); color: var(--ink-2); text-transform: uppercase; letter-spacing: .05em; }
+.notice-x { float: right; margin: -4px -6px 0 8px; border: 0; background: none; color: var(--ink-3); font-size: 16px; line-height: 1; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.notice-x:hover { background: var(--line); color: var(--ink); }
+.sync-row.rp-row { grid-template-columns: 22px 1fr auto; }
 .notice { padding: 13px 18px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--ink-2); font-size: 14px; margin-bottom: 18px; }
 .progress { height: 6px; background: var(--surface-3); border-radius: 99px; overflow: hidden; margin-top: 8px; }
 .progress div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); border-radius: 99px; transition: width .4s; }

@@ -161,6 +161,7 @@ def parse_cards(container, limit: int = 12) -> list[dict]:
         cyc = card.find(string=re.compile(r"Cykl:"))
         if cyc:
             series = _clean(cyc.parent.get_text() if cyc.parent else cyc).replace("Cykl:", "").strip()
+        cyc_a = card.select_one('a[href*="/cykl/"]')
         rating = None
         rt = card.find(string=re.compile(r"^\s*\d+,\d\s*$"))
         if rt:
@@ -172,6 +173,7 @@ def parse_cards(container, limit: int = 12) -> list[dict]:
             "url": urljoin(BASE, href),
             "cover_url": urljoin(BASE, cover) if cover else None,
             "series": series or None,
+            "series_url": urljoin(BASE, cyc_a["href"]) if cyc_a is not None and cyc_a.get("href") else None,
             "rating": rating,
         })
         if len(results) >= limit:
@@ -184,6 +186,29 @@ def search_html(query: str, limit: int = 12) -> list[dict]:
     return parse_cards(soup.find(id="ksiazki") or soup, limit)
 
 
+def search_author_books(name: str, max_pages: int = 5) -> list[dict]:
+    """Books of an author as lubimyczytac's search lists them (a few result pages).
+
+    lubimyczytac asks robots not to crawl its per-author catalogue (/katalog/ksiazki?authors[]=…)
+    or the fetchAuthorBooks endpoint, so this uses the public search instead and keeps the cards
+    that name this author."""
+    out, seen_ids = [], set()
+    want = _norm(name)
+    for page in range(1, max_pages + 1):
+        soup = _get(f"{BASE}/szukaj/ksiazki?phrase={quote_plus(name)}&page={page}")
+        cards = parse_cards(soup.find(id="ksiazki") or soup, limit=200)
+        new = [c for c in cards if c["id"] not in seen_ids]
+        if not new:
+            break
+        for c in new:
+            seen_ids.add(c["id"])
+            if any(_norm(a) == want for a in c["authors"]):
+                out.append(c)
+        if len(cards) < 10:  # last page
+            break
+    return out
+
+
 SERIES_TOM = re.compile(r"\(tom\s*([\d.,]+)(?:\s*-\s*([\d.,]+))?\)", re.I)
 
 
@@ -192,7 +217,19 @@ def parse_series_page(html: str, url: str) -> dict:
     soup = BeautifulSoup(html, "lxml")
     name = _clean((soup.find("h1").get_text() if soup.find("h1") else "")) or None
     volumes = []
+    m_id = re.search(r"/cykl/(\d+)", url or "")
+    cycle_id = m_id.group(1) if m_id else None
     for c in parse_cards(soup, limit=500):
+        # the page also shows recommendations, new releases etc.: keep only cards that say they belong
+        # to *this* cycle ("Cykl: <name> (tom N)" linking to the same /cykl/<id>/)
+        cm = re.search(r"/cykl/(\d+)", c.get("series_url") or "")
+        if cm:
+            if cycle_id and cm.group(1) != cycle_id:
+                continue
+        else:  # "Cykl: …" as plain text: compare the cycle name with the page heading
+            label = re.sub(r"\s*\(tom[^)]*\)\s*$", "", c.get("series") or "", flags=re.I)
+            if not label or not name or _norm(label) != _norm(name):
+                continue
         m = SERIES_TOM.search(c.get("series") or "")
         idx = to = None
         if m:

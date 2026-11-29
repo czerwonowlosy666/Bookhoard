@@ -17,11 +17,13 @@ renewed on 401); or nothing, when Shelfmark runs without authentication.
 """
 from __future__ import annotations
 
+import base64
 import collections
+import re
 import hashlib
 import json
 import threading
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import requests
 
@@ -167,13 +169,22 @@ def _remember(release: dict) -> str:
     return token
 
 
+COVER_PATH = re.compile(r"^(/[^?#]*)?/api/covers/[^/?#]+")
+_allowed_covers: "collections.OrderedDict[str, None]" = collections.OrderedDict()  # only previews Shelfmark gave us
+
+
 def _cover(preview) -> str | None:
+    """Every thumbnail goes through Bookhoard: Shelfmark's cover cache needs its login, and outside
+    images (Anna's Archive's CDN) often refuse requests from another site."""
     if not isinstance(preview, str) or not preview:
         return None
-    if preview.startswith("/api/covers/"):
+    if COVER_PATH.match(preview) or preview.startswith(("http://", "https://")):
+        with _cache_lock:
+            _allowed_covers[preview] = None
+            _allowed_covers.move_to_end(preview)
+            while len(_allowed_covers) > 5000:
+                _allowed_covers.popitem(last=False)
         return "/api/shelfmark/cover?" + urlencode({"p": preview})
-    if preview.startswith(("http://", "https://")):
-        return preview
     return None
 
 
@@ -322,17 +333,57 @@ def cancel(task_id: str) -> dict:
     return _call("DELETE", f"/api/download/{requests.utils.quote(task_id, safe='')}/cancel")
 
 
+def _origin() -> str:
+    u = urlsplit(config.SHELFMARK_URL)
+    return f"{u.scheme}://{u.netloc}"
+
+
+def _image(r) -> tuple[bytes, str] | None:
+    ctype = r.headers.get("Content-Type", "")
+    if r.status_code == 200 and (ctype.startswith("image/") or r.content[:3] in (b"\xff\xd8\xff", b"\x89PN", b"RIF", b"GIF")):
+        return r.content, ctype if ctype.startswith("image/") else "image/jpeg"
+    return None
+
+
 def cover(path: str) -> tuple[bytes, str]:
-    if not path.startswith("/api/covers/"):
-        raise ShelfmarkError("bad cover path")
+    """Thumbnail for a search result or a queued download.
+
+    path is either Shelfmark's cover-cache path (/api/covers/<id>?url=<base64>, possibly under a
+    URL_BASE such as /shelfmark/api/covers/...) or an outside image address."""
     if not enabled():
         raise ShelfmarkError("Shelfmark is not configured")
-    if _uses_login():
-        _login()
-    r = _session().get(config.SHELFMARK_URL + path, timeout=20)
-    if r.status_code != 200 or not r.headers.get("Content-Type", "").startswith("image/"):
-        raise ShelfmarkError("no cover")
-    return r.content, r.headers["Content-Type"]
+    if path not in _allowed_covers:  # never fetch addresses that didn't come from Shelfmark
+        raise ShelfmarkError("unknown cover")
+    original = None
+    if COVER_PATH.match(path):
+        q = parse_qs(urlsplit(path).query).get("url")
+        if q:
+            try:
+                original = base64.urlsafe_b64decode(q[0] + "=" * (-len(q[0]) % 4)).decode()
+            except Exception:
+                original = None
+        if _uses_login():
+            _login()
+        try:
+            got = _image(_session().get(_origin() + path, timeout=20))  # path already carries URL_BASE
+            if got:
+                return got
+        except requests.RequestException:
+            pass
+    elif path.startswith(("http://", "https://")):
+        original = path
+    else:
+        raise ShelfmarkError("bad cover path")
+    # Shelfmark's cover cache is off or failed: fetch the image ourselves
+    if original and original.startswith(("http://", "https://")):
+        from . import http
+        try:
+            got = _image(http.session().get(original, timeout=20, headers={"Referer": ""}))
+            if got:
+                return got
+        except Exception:
+            pass
+    raise ShelfmarkError("no cover")
 
 
 def check() -> dict:

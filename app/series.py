@@ -12,6 +12,7 @@ from .config import config
 
 log = logging.getLogger("bookhoard.series")
 CACHE_DAYS = 7
+FORMAT = 2  # bump to throw away cached lists parsed by an older, less strict parser
 
 
 def _ensure_table() -> None:
@@ -48,8 +49,9 @@ def _cached(name: str) -> dict | None:
 def volumes(name: str, refresh: bool = False) -> tuple[list[dict] | None, str | None]:
     """All volumes known on lubimyczytac (cached for a week). (None, reason) when unavailable."""
     row = _cached(name)
-    if row and row["volumes"] and not refresh and time.time() - (row["fetched_at"] or 0) < CACHE_DAYS * 86400:
-        return json.loads(row["volumes"]), row["lc_url"]
+    cached = _load(row["volumes"]) if row else None
+    if cached is not None and not refresh and time.time() - (row["fetched_at"] or 0) < CACHE_DAYS * 86400:
+        return cached, row["lc_url"]
     url = (row or {}).get("lc_url") or _cycle_url(name)
     if not url:
         db.execute("INSERT INTO series_info (name, lc_url, volumes, fetched_at) VALUES (?, NULL, NULL, ?) "
@@ -59,14 +61,27 @@ def volumes(name: str, refresh: bool = False) -> tuple[list[dict] | None, str | 
         data = lubimyczytac.fetch_series(url)
     except Exception as e:
         log.info("couldn't read series page %s: %s", url, e)
-        if row and row["volumes"]:
-            return json.loads(row["volumes"]), row["lc_url"]
+        if cached is not None:
+            return cached, row["lc_url"]
         return None, url
     vols = data["volumes"]
     db.execute("INSERT INTO series_info (name, lc_url, volumes, fetched_at) VALUES (?, ?, ?, ?) "
                "ON CONFLICT(name) DO UPDATE SET lc_url = excluded.lc_url, volumes = excluded.volumes, "
-               "fetched_at = excluded.fetched_at", (name, url, json.dumps(vols, ensure_ascii=False), time.time()))
+               "fetched_at = excluded.fetched_at",
+               (name, url, json.dumps({"v": FORMAT, "volumes": vols}, ensure_ascii=False), time.time()))
     return vols, url
+
+
+def _load(raw: str | None) -> list[dict] | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(data, dict) and data.get("v") == FORMAT:
+        return data.get("volumes") or []
+    return None  # old format: fetch again
 
 
 def missing(name: str, refresh: bool = False) -> dict:
@@ -74,10 +89,11 @@ def missing(name: str, refresh: bool = False) -> dict:
     if not config.SHOW_MISSING_VOLUMES:
         return {"enabled": False}
     vols, url = volumes(name, refresh)
-    if vols is None:
+    if not vols:  # None: no cycle page; []: the page couldn't be read as a list of volumes
         return {"enabled": True, "available": False, "url": url,
                 "reason": "No book of this series is matched with lubimyczytac yet." if not url
-                else "lubimyczytac didn't answer – try again later."}
+                else "lubimyczytac didn't answer – try again later." if vols is None
+                else "Couldn't read the list of volumes from lubimyczytac."}
     books = db.query("SELECT title, series_index FROM books WHERE series = ?", (name,))
     have_idx = {float(b["series_index"]) for b in books if b["series_index"] is not None}
     have_titles = {_fold(b["title"]) for b in books}
@@ -106,9 +122,8 @@ def known_totals() -> dict[str, int]:
     _ensure_table()
     out = {}
     for r in db.query("SELECT name, volumes FROM series_info WHERE volumes IS NOT NULL"):
-        try:
-            vols = json.loads(r["volumes"])
-        except ValueError:
+        vols = _load(r["volumes"])
+        if vols is None:
             continue
         idx = {v.get("index") for v in vols if v.get("index_to") is None and v.get("index") is not None}
         out[r["name"]] = len(idx) or len(vols)

@@ -11,8 +11,10 @@ were never touched. For every book we compare its files' names with its metadata
   * files whose embedded metadata was overwritten get it reset
 Nothing changes until apply() is called with the ids from plan().
 """
+import json
 import logging
 import re
+import time
 import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -102,12 +104,46 @@ def tag_case_duplicates() -> list[list[str]]:
     return [v for v in groups.values() if len(v) > 1]
 
 
-def plan() -> list[dict]:
-    """Proposed repairs, one entry per book that needs one."""
-    out = []
+def _signature(book: dict, files: list[dict]) -> str:
+    """Changes whenever the book's metadata or files change, so an ignore only covers what the user saw."""
+    names = sorted(Path(f["file_path"]).name for f in files)
+    return json.dumps([book["title"], book["authors"], names], ensure_ascii=False)
+
+
+def _ignored() -> dict[int, str]:
+    return {r[0]: r[1] for r in db.query("SELECT book_id, signature FROM repair_ignored")}
+
+
+def ignore(book_ids: list[int], on: bool = True) -> int:
+    n = 0
+    for bid in book_ids:
+        if on:
+            book = db.get_book(bid)
+            if not book:
+                continue
+            db.execute("INSERT OR REPLACE INTO repair_ignored (book_id, signature, ignored_at) VALUES (?, ?, ?)",
+                       (bid, _signature(book, db.list_files(bid)), time.time()))
+        else:
+            db.execute("DELETE FROM repair_ignored WHERE book_id = ?", (bid,))
+        n += 1
+    return n
+
+
+def plan(ignored: bool = False) -> list[dict]:
+    """Proposed repairs, one entry per book that needs one.
+
+    Books the user marked as fine are left out (or, with ignored=True, only those are listed)."""
+    return scan()[1 if ignored else 0]
+
+
+def scan() -> tuple[list[dict], list[dict]]:
+    """(books needing repair, books needing repair that the user chose to ignore)."""
+    out, hidden = [], []
+    skip = _ignored()
     for row in db.query("SELECT id FROM books ORDER BY id"):
         book = db.get_book(row[0])
         files = db.list_files(book["id"])
+        is_ignored = skip.get(book["id"]) == _signature(book, files)
         groups: list[dict] = []  # files grouped by the book their name says they belong to
         for f in files:
             ident = identity_from_path(f["file_path"])
@@ -135,11 +171,11 @@ def plan() -> list[dict]:
         keep = next((i for i, a in enumerate(actions) if not a["restore"]), 0)
         for i, a in enumerate(actions):
             a["keeps_book"] = i == keep
-        out.append({
+        (hidden if is_ignored else out).append({
             "book_id": book["id"], "current_title": book["title"], "current_authors": book["authors"],
             "split": len(groups) > 1, "groups": actions,
         })
-    return out
+    return out, hidden
 
 
 def _restore_fields(book_id: int, title: str, authors: list[str], files: list[dict]) -> None:

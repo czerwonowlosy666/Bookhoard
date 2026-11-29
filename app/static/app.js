@@ -142,6 +142,12 @@ function toast(msg, bad = false) {
 }
 function hue(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; }
 function coverURL(b, thumb = true) { return `/api/books/${b.id}/cover?v=${Math.floor(b.updated_at || 0)}${thumb ? "&thumb=1" : ""}`; }
+/* a thumbnail that failed to load becomes a generated cover instead of an empty box */
+window.genCover = function (img) {
+  const box = img.closest(".cover");
+  if (!box) return;
+  box.outerHTML = coverHTML({ title: box.dataset.gt || "", authors: [box.dataset.ga || ""] });
+};
 function coverHTML(b, thumb = true) {
   if (b.cover) {
     return `<div class="cover"><img loading="lazy" alt="" src="${coverURL(b, thumb)}" onload="this.classList.add('loaded')"></div>`;
@@ -376,6 +382,29 @@ async function fillHomeRows() {
     fillHomeRows();
   });
 }
+function missingCardHTML(v, author) {
+  const href = link("discover", state.stats.shelfmark ? { title: v.title, ...(author ? { author } : {}) } : { q: [v.title, author].filter(Boolean).join(" ") });
+  const seriesNote = v.series ? `${v.series}${v.index != null ? " #" + fmtIdx(v.index) : ""}` : "";
+  return `<a class="card missing" href="${href}" target="_blank" rel="noopener" title="${esc(state.stats.shelfmark ? t("Search for it in Shelfmark") : t("Search for it in Discover"))}">
+    ${v.index != null ? `<span class="pill series">#${esc(fmtIdx(v.index))}</span>` : ""}
+    <div class="cover">${v.cover_url ? `<img loading="lazy" src="${esc(v.cover_url)}" referrerpolicy="no-referrer" alt="" onload="this.classList.add('loaded')">` : ""}<span class="find">🔎 ${t("Find")}</span></div>
+    <div class="card-title">${esc(v.title)}</div><div class="card-author">${esc(seriesNote || authorsText(v.authors, ""))}</div></a>`;
+}
+async function renderAuthorMissing(name, refresh = false) {
+  const host = $("#author-missing");
+  if (!host) return;
+  host.innerHTML = `<div class="loading"><span class="spinner"></span> ${t("Looking for this author's other books on lubimyczytac…")}</div>`;
+  let d;
+  try { d = await api("/api/authors/missing?" + new URLSearchParams({ name, ...(refresh ? { refresh: 1 } : {}) })); }
+  catch (e) { host.innerHTML = `<div class="hint">${esc(e.message)}</div>`; return; }
+  if (!$("#author-missing") || state.route !== "author") return;
+  if (!d.enabled) { host.remove(); return; }
+  if (!d.available) { host.innerHTML = `<div class="hint">${esc(t(d.reason || ""))}</div>`; return; }
+  host.innerHTML = `<div class="row-head"><h2>${d.missing.length ? t("Books you don't have") + ` <small class="row-count">${d.missing.length}</small>` : "✓ " + t("You have every book lubimyczytac lists")}</h2>
+      <button class="icon-btn" id="am-refresh" title="${esc(t("Check again"))}" style="margin-left:auto">⟳</button></div>
+    ${d.missing.length ? `<div class="grid missing-grid">${d.missing.map((v) => missingCardHTML(v, name)).join("")}</div>` : ""}`;
+  $("#am-refresh").onclick = () => renderAuthorMissing(name, true);
+}
 async function renderMissingVolumes(name, refresh = false) {
   let host = $("#missing-vols");
   if (!host) {
@@ -391,14 +420,10 @@ async function renderMissingVolumes(name, refresh = false) {
   const sub = $("#count-label");
   if (sub && d.total) sub.textContent = t("{0} of {1} volumes in your library", d.owned, d.total);
   const author = (d.volumes.find((v) => v.authors?.length) || {}).authors?.[0] || "";
-  const searchLink = (v) => link("discover", state.stats.shelfmark ? { title: v.title, ...(author || v.authors?.[0] ? { author: v.authors?.[0] || author } : {}) } : { q: [v.title, v.authors?.[0] || author].filter(Boolean).join(" ") });
   host.innerHTML = `<div class="row-head"><h2>${d.missing.length ? t("Missing volumes") + ` <small class="row-count">${d.missing.length}</small>` : "✓ " + t("You have the whole series")}</h2>
       <a class="see-all" href="${esc(d.url)}" target="_blank" rel="noopener">lubimyczytac ↗</a>
       <button class="icon-btn" id="mv-refresh" title="${esc(t("Check again"))}">⟳</button></div>
-    ${d.missing.length ? `<div class="grid missing-grid">${d.missing.map((v) => `<a class="card missing" href="${searchLink(v)}" title="${esc(state.stats.shelfmark ? t("Search for it in Shelfmark") : t("Search for it in Discover"))}">
-        ${v.index != null ? `<span class="pill series">#${esc(fmtIdx(v.index))}</span>` : ""}
-        <div class="cover">${v.cover_url ? `<img loading="lazy" src="${esc(v.cover_url)}" referrerpolicy="no-referrer" alt="" onload="this.classList.add('loaded')">` : ""}<span class="find">🔎 ${t("Find")}</span></div>
-        <div class="card-title">${esc(v.title)}</div><div class="card-author">${esc(authorsText(v.authors, ""))}</div></a>`).join("")}</div>` : ""}`;
+    ${d.missing.length ? `<div class="grid missing-grid">${d.missing.map((v) => missingCardHTML({ ...v, series: null }, v.authors?.[0] || author)).join("")}</div>` : ""}`;
   $("#mv-refresh").onclick = () => renderMissingVolumes(name, true);
 }
 function rowShell(title, seeAll, inner, cls = "") {
@@ -677,7 +702,9 @@ async function renderAuthor(name) {
         ${a.status === "nomatch" ? `<div class="sub" style="margin-top:12px">Not found on lubimyczytac.pl.</div>` : ""}
       </div></div></div>
     ${Object.entries(groups).sort(([x], [y]) => x.localeCompare(y, "pl")).map(([s, books]) => rowSection(s, books, { idx: true, seeAll: link("library", { series: s }) })).join("")}
-    ${standalone.length ? `<div class="row-head"><h2>${Object.keys(groups).length ? "Other books" : "Books"}</h2></div><div class="grid">${standalone.map((b) => cardHTML(b)).join("")}</div>` : ""}`;
+    ${standalone.length ? `<div class="row-head"><h2>${Object.keys(groups).length ? "Other books" : "Books"}</h2></div><div class="grid">${standalone.map((b) => cardHTML(b)).join("")}</div>` : ""}
+    ${state.stats.show_missing_author_books ? `<section class="missing-vols" id="author-missing"></section>` : ""}`;
+  if (state.stats.show_missing_author_books) renderAuthorMissing(name);
   $("#bio-more")?.addEventListener("click", (e) => { $("#author-bio").classList.remove("clamped"); e.target.remove(); });
   $("#author-photo").onclick = () => authorPhotoDialog(name, a);
   $("#author-refresh").onclick = async (e) => {
@@ -1287,8 +1314,9 @@ async function quickMatch(b, cand, mode, btn) {
   btn.innerHTML = `<span class="spinner"></span>`; btn.disabled = true;
   try {
     const m = await api("/api/lc/book?" + new URLSearchParams({ url: cand.url }));
-    const fields = ["title", "authors", "tags"].filter((k) => Array.isArray(m[k]) ? m[k].length : m[k]);
-    if (!fields.length) { toast(t("Nothing to take from this edition"), true); btn.innerHTML = label; btn.disabled = false; return; }
+    const fields = ["title", "authors"].filter((k) => Array.isArray(m[k]) ? m[k].length : m[k]);
+    fields.push("tags"); // tags are always replaced – old ones go even if this edition has none
+    if (!m.title && !(m.authors || []).length && !(m.tags || []).length) { toast(t("Nothing to take from this edition"), true); btn.innerHTML = label; btn.disabled = false; return; }
     const nb = await api(`/api/books/${b.id}/lc/apply`, { method: "POST", json: { url: cand.url, meta: m, fields } });
     renderBook(nb); refreshCard(nb); loadSidebar();
     toast(t("Matched: {0} — {1} · tags: {2}", nb.title, authorsText(nb.authors, "—"), (nb.tags || []).join(", ") || "—"));
@@ -1307,10 +1335,11 @@ async function previewMatch(b, cand) {
     ["published", "Published", b.published, m.published], ["isbn", "ISBN", b.isbn, m.isbn], ["pages", "Pages", b.pages, m.pages],
     ["translator", "Translator", b.translator, m.translator], ["language", "Language", b.language, m.language],
     ["cover", "Cover", b.cover ? "current" : "none", m.cover_url ? "new cover" : ""],
-  ].filter(([, , , nv]) => nv !== null && nv !== undefined && nv !== "");
+  ].filter(([k, , ov, nv]) => (k === "tags" && ov) || (nv !== null && nv !== undefined && nv !== ""));
   box.innerHTML = `<div class="compare"><span></span><span class="h">Field</span><span class="h">New</span><span class="h old-h" style="text-transform:uppercase">Current</span>
     ${fields.map(([k, label, ov, nv]) => `<input type="checkbox" data-field="${k}" ${k === "series" && !nv ? "" : "checked"}><span>${label}</span>
       <span class="val ${k === "tags" ? "tags-val" : ""}">${k === "cover" && m.cover_url ? `<img src="${esc(m.cover_url)}" referrerpolicy="no-referrer" style="height:70px;border-radius:3px">`
+        : k === "tags" && !(m.tags || []).length ? `<i style="color:var(--ink-3)">${t("none – current tags will be removed")}</i>`
         : k === "tags" ? `<span class="tag-pick">${(m.tags || []).map((tg) => `<button type="button" class="chip pickable" data-tag="${esc(tg)}" title="${esc(t("Click to leave this tag out"))}">${esc(tg)}</button>`).join(" ")}</span>
           <label class="block-tags"><input type="checkbox" id="lc-block"> ${t("Never add the crossed-out tags again")}</label>`
         : esc(nv)}</span><span class="old val">${esc(ov ?? "")}</span>`).join("")}
@@ -1532,24 +1561,34 @@ async function repairDialog() {
   body.onsubmit = (e) => e.preventDefault(); body.onkeydown = null; body.dataset.view = "repair";
   body.innerHTML = `<h2>Repair library</h2><div class="loading"><span class="spinner"></span> Checking every book against its file names…</div>`;
   if (!dlg.open) dlg.showModal();
-  let items, tagCase;
-  try { const r = await api("/api/maintenance/repair"); items = r.books; tagCase = r.tag_case; } catch (e) { body.innerHTML = `<h2>Repair library</h2><p class="err">${esc(e.message)}</p>`; return; }
+  let items, tagCase, ignoredCount;
+  try { const r = await api("/api/maintenance/repair"); items = r.books; tagCase = r.tag_case; ignoredCount = r.ignored || 0; } catch (e) { body.innerHTML = `<h2>Repair library</h2><p class="err">${esc(e.message)}</p>`; return; }
   const names = (a) => esc((a || []).join(", "));
   body.innerHTML = `<h2>Repair library</h2>
-    ${items.length ? `<p>${plural(items.length, "book")} don't match their files — usually from a wrong lubimyczytac match.
-      Title and author are restored from the <b>file names</b>, wrong details (series, description, ISBN, tags, rating, cover) are cleared,
-      wrongly paired files are separated, and each EPUB is paired with its own KEPUB again. Nothing changes until you click Repair.</p>
+    ${items.length ? `<p><span>${plural(items.length, "book")} don't match their files — usually from a wrong lubimyczytac match.</span>
+      <span>Title and author are restored from the file names, wrong details (series, description, ISBN, tags, rating, cover) are cleared, wrongly paired files are separated, and each EPUB is paired with its own KEPUB again.</span>
+      <span>Nothing changes until you click Repair.</span> <span>If a book is actually fine, click Ignore.</span></p>
       <div class="sync-head"><b>Proposed fixes</b><label><input type="checkbox" id="rp-all" checked> all</label></div>
-      <div class="sync-list">${items.map((it) => `<div class="sync-row"><input type="checkbox" data-bid="${it.book_id}" checked>
+      <div class="sync-list">${items.map((it) => `<div class="sync-row rp-row"><input type="checkbox" data-bid="${it.book_id}" checked>
         <div><div class="t"><span class="chip removed">${esc(it.current_title)}</span> <small>${names(it.current_authors)}</small>${it.split ? ` <span class="fmt-badge">split</span>` : ""}</div>
         ${it.groups.map((g) => `<div class="diff" style="align-items:center">→ <b>${esc(g.title)}</b> <small>${names(g.authors)}</small>
           ${g.files.map((f) => `<span class="fmt-badge" title="${esc(f.name)}">${esc(f.format.toUpperCase())}</span>`).join("")}</div>`).join("")}
-        </div></div>`).join("")}</div>
+        </div><button type="button" class="btn small" data-ignore="${it.book_id}" title="This book is fine – stop warning about it">Ignore</button></div>`).join("")}</div>
       <p class="hint">After repairing, use ✦ / “Match with lubimyczytac” to fill in details again — matches are now double-checked against the title and author.</p>`
     : `<p>✓ Every book matches its files.</p>`}
+    ${ignoredCount ? `<p class="hint"><a href="#" data-show-ignored>${plural(ignoredCount, "ignored book")}</a> – not shown here.</p>` : ""}
     ${tagCase.length ? `<p><b>${plural(tagCase.length, "tag")}</b> exist in different capitalisation (${tagCase.slice(0, 6).map((g) => esc(g.join(" / "))).join(", ")}${tagCase.length > 6 ? "…" : ""}) and will be merged into the most used spelling.</p>` : ""}
     <div class="modal-actions"><button type="button" class="btn" data-x>Close</button>${items.length || tagCase.length ? `<button type="button" class="btn primary" data-go>${items.length ? "Repair selected" : "Merge tag spellings"}</button>` : ""}</div>`;
   $("[data-x]", body).onclick = () => dlg.close();
+  $("[data-show-ignored]", body)?.addEventListener("click", (e) => { e.preventDefault(); ignoredRepairDialog(); });
+  $$("[data-ignore]", body).forEach((b) => b.onclick = async () => {
+    try {
+      await ignoreRepair([Number(b.dataset.ignore)], true);
+      toast("Ignored");
+      if (isHomeView()) { $("#repair-notice")?.remove(); repairBanner(); }
+      repairDialog();
+    } catch (e) { toast(e.message, true); }
+  });
   $("#rp-all", body)?.addEventListener("change", (e) => $$("[data-bid]", body).forEach((c) => (c.checked = e.target.checked)));
   $("[data-go]", body)?.addEventListener("click", async (e) => {
     const ids = $$("[data-bid]", body).filter((c) => c.checked).map((c) => Number(c.dataset.bid));
@@ -1566,10 +1605,40 @@ async function repairBanner() {
   try {
     const items = (await api("/api/maintenance/repair")).books;
     if (!items.length || !$("#home-rows")) return;
+    $("#repair-notice")?.remove();
     $("#home-rows").insertAdjacentHTML("beforebegin", `<div class="notice" id="repair-notice">⚠️ ${plural(items.length, "book")} don't match their files (probably wrong lubimyczytac matches).
-      <button class="btn small primary" style="margin-left:8px" id="repair-open">Review &amp; repair</button></div>`);
+      <button class="btn small primary" style="margin-left:8px" id="repair-open">Review &amp; repair</button>
+      <button class="notice-x" id="repair-dismiss" title="Hide – these books are fine">✕</button></div>`);
     $("#repair-open").onclick = repairDialog;
+    $("#repair-dismiss").onclick = async () => {
+      try {
+        await ignoreRepair(items.map((i) => i.book_id), true);
+        $("#repair-notice")?.remove();
+        toast("Hidden. Ignored books can be restored in Settings → Repair library.");
+      } catch (e) { toast(e.message, true); }
+    };
   } catch (e) { /* ignore */ }
+}
+function ignoreRepair(ids, on) {
+  return api("/api/maintenance/repair/ignore", { method: "POST", json: { book_ids: ids, ignore: on } });
+}
+async function ignoredRepairDialog() {
+  const dlg = $("#modal"), body = $("#modal-body");
+  body.innerHTML = `<h2>Ignored books</h2><div class="loading"><span class="spinner"></span> Loading…</div>`;
+  if (!dlg.open) dlg.showModal();
+  let items;
+  try { items = (await api("/api/maintenance/repair?ignored=1")).books; } catch (e) { body.innerHTML = `<h2>Ignored books</h2><p class="err">${esc(e.message)}</p>`; return; }
+  body.innerHTML = `<h2>Ignored books</h2>
+    <p class="hint">These books don't match their file names, but you marked them as fine. They come back automatically if the book or its files change.</p>
+    ${items.length ? `<div class="sync-list">${items.map((it) => `<div class="sync-row rp-row"><span></span>
+      <div><b>${esc(it.current_title)}</b> <small>${esc((it.current_authors || []).join(", "))}</small></div>
+      <button type="button" class="btn small" data-unignore="${it.book_id}">Restore</button></div>`).join("")}</div>` : `<p>Nothing ignored.</p>`}
+    <div class="modal-actions"><button type="button" class="btn" data-back>Back</button><button type="button" class="btn" data-x>Close</button></div>`;
+  $("[data-x]", body).onclick = () => dlg.close();
+  $("[data-back]", body).onclick = repairDialog;
+  $$("[data-unignore]", body).forEach((b) => b.onclick = async () => {
+    try { await ignoreRepair([Number(b.dataset.unignore)], false); ignoredRepairDialog(); } catch (e) { toast(e.message, true); }
+  });
 }
 
 /* ───────────────────────── discover (Anna's Archive) ───────────────────────── */
@@ -1618,7 +1687,7 @@ async function aaSearch(f) {
   const notice = data.notice ? `<div class="notice">${esc(data.notice)}</div>` : "";
   if (!res.length) { box.innerHTML = `${notice}<div class="empty-state"><div class="big">🔭</div><h2>No results</h2>Try fewer words, another language or any format.</div>`; return; }
   box.innerHTML = notice + `<div class="results">${res.map((r, i) => `<div class="result">
-      ${r.cover_url ? `<div class="cover"><img loading="lazy" src="${esc(r.cover_url)}" referrerpolicy="no-referrer" alt="" onerror="this.remove()"></div>` : coverHTML({ title: r.title, authors: [r.author] })}
+      ${r.cover_url ? `<div class="cover" data-gt="${esc(r.title)}" data-ga="${esc(r.author)}"><img loading="lazy" src="${esc(r.cover_url)}" referrerpolicy="no-referrer" alt="" onload="this.classList.add('loaded')" onerror="genCover(this)"></div>` : coverHTML({ title: r.title, authors: [r.author] })}
       <div><div class="t">${esc(r.title)}</div><div class="a">${esc(r.author)}</div>
         <div class="tagline">${[r.source === "libgen" ? "LibGen" : r.source === "annas" ? "Anna's" : "", r.ext, r.lang, r.size, r.year].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")}</div>
         <div class="meta" title="${esc(r.meta)}">${esc((r.meta || "").slice(0, 140))}</div></div>
@@ -1711,7 +1780,7 @@ async function smSearch(f) {
         ${f.q && !f.author && !f.title ? `<span class="sm-narrow-acts"><button type="button" class="btn small" data-narrow="author">${esc(t("Search “{0}” as author", f.q))}</button><button type="button" class="btn small" data-narrow="title">${esc(t("Search “{0}” as title", f.q))}</button></span>` : ""}</div>`
     : "";
   box.innerHTML = notice + total + `<div class="results">${res.map((r, i) => `<div class="result">
-      ${r.cover_url ? `<div class="cover"><img loading="lazy" src="${esc(r.cover_url)}" referrerpolicy="no-referrer" alt="" onerror="this.remove()"></div>` : coverHTML({ title: r.title, authors: [r.author] })}
+      ${r.cover_url ? `<div class="cover" data-gt="${esc(r.title)}" data-ga="${esc(r.author)}"><img loading="lazy" src="${esc(r.cover_url)}" alt="" onload="this.classList.add('loaded')" onerror="genCover(this)"></div>` : coverHTML({ title: r.title, authors: [r.author] })}
       <div><div class="t">${r.info_url ? `<a href="${esc(r.info_url)}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a>` : esc(r.title)}</div><div class="a">${esc(r.author)}</div>
         <div class="tagline">${[r.source_label, (r.ext || "").toUpperCase(), r.lang, r.size, r.year].filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join("")}</div>
         ${r.publisher ? `<div class="meta">${esc(r.publisher)}</div>` : ""}</div>
@@ -1769,7 +1838,7 @@ function renderShelfmarkQueue() {
   box.innerHTML = `<div class="ingest-head"><h2>Shelfmark</h2><div style="display:flex;gap:6px">${finished ? `<button class="btn small" id="smq-clear">🧹 Clear finished</button>` : ""}<button class="btn small" id="smq-open">Open Shelfmark ↗</button></div></div>
     ${state.smError ? `<div class="notice">${esc(state.smError)}</div>` : ""}
     ${tasks.length ? `<div class="results">${tasks.map((tk) => `<div class="result">
-      ${tk.cover_url ? `<div class="cover"><img loading="lazy" src="${esc(tk.cover_url)}" alt="" onerror="this.remove()"></div>` : coverHTML({ title: tk.title, authors: [tk.author] })}
+      ${tk.cover_url ? `<div class="cover" data-gt="${esc(tk.title)}" data-ga="${esc(tk.author)}"><img loading="lazy" src="${esc(tk.cover_url)}" alt="" onload="this.classList.add('loaded')" onerror="genCover(this)"></div>` : coverHTML({ title: tk.title, authors: [tk.author] })}
       <div><div class="t">${esc(tk.title)}</div><div class="a">${esc(tk.author)}</div>
         <div class="meta"><span class="st ${state_(tk)[0]}">${esc(state_(tk)[1])}</span>${tk.ext ? ` · ${esc(tk.ext.toUpperCase())}` : ""}${tk.size ? ` · ${esc(tk.size)}` : ""}</div>
         ${tk.import_state === "failed" ? `<div class="err">${esc(tk.import_error || "")} — ${t("the file was moved to")} <code>_failed</code>.</div>` : ""}
@@ -2156,6 +2225,7 @@ async function renderServerSettings(stats) {
     ${setRow(t("Never add these tags"), t("Tags you crossed out in a lubimyczytac refresh, comma-separated. Remove a tag here to allow it again.") + " " + def("BLOCKED_TAGS", "–"), `<input id="sv-BLOCKED_TAGS" value="${esc(cfg.BLOCKED_TAGS.value)}" placeholder="${esc(t("e.g. śledztwo, Warszawa"))}">`)}
     ${setRow(t("Write metadata into EPUB files"), t("Off: Bookhoard keeps metadata in its database and your files stay untouched.") + " " + def("WRITE_EPUB_METADATA", yes(cfg.WRITE_EPUB_METADATA.default)), toggleHTML("sv-WRITE_EPUB_METADATA", cfg.WRITE_EPUB_METADATA.value))}
     ${setRow(t("Show missing volumes in series"), t("Series pages list the volumes you don't have (from lubimyczytac); click one to search for it.") + " " + def("SHOW_MISSING_VOLUMES", yes(cfg.SHOW_MISSING_VOLUMES.default)), toggleHTML("sv-SHOW_MISSING_VOLUMES", cfg.SHOW_MISSING_VOLUMES.value))}
+    ${setRow(t("Show missing books on author pages"), t("Author pages list the author's books you don't have (from lubimyczytac); click one to search for it.") + " " + def("SHOW_MISSING_AUTHOR_BOOKS", yes(cfg.SHOW_MISSING_AUTHOR_BOOKS.default)), toggleHTML("sv-SHOW_MISSING_AUTHOR_BOOKS", cfg.SHOW_MISSING_AUTHOR_BOOKS.value))}
     ${setRow(t("Find author photos automatically"), t("In the background, look up a portrait and bio for every author: lubimyczytac first, then Wikidata/Wikimedia Commons and Open Library.") + " " + def("AUTO_AUTHOR_PHOTOS", yes(cfg.AUTO_AUTHOR_PHOTOS.default)), toggleHTML("sv-AUTO_AUTHOR_PHOTOS", cfg.AUTO_AUTHOR_PHOTOS.value))}
     ${setRow(t("Look for sharper covers"), t("When lubimyczytac brings a cover (max 352×500), also check Google Books and Open Library for the same ISBN and keep the sharpest.") + " " + def("HIRES_COVERS", yes(cfg.HIRES_COVERS.default)), toggleHTML("sv-HIRES_COVERS", cfg.HIRES_COVERS.value))}
     ${setRow(t("Save covers in e-book files"), t("When you change a cover (or lubimyczytac brings one), it is also written into the EPUB/KEPUB, so KOReader and the Kobo show it.") + " " + def("WRITE_COVER_TO_FILES", yes(cfg.WRITE_COVER_TO_FILES.default)), toggleHTML("sv-WRITE_COVER_TO_FILES", cfg.WRITE_COVER_TO_FILES.value))}

@@ -81,6 +81,11 @@ CREATE TABLE IF NOT EXISTS shelf_books (
     PRIMARY KEY (shelf_id, book_id)
 );
 
+CREATE TABLE IF NOT EXISTS repair_ignored (
+    book_id     INTEGER PRIMARY KEY,
+    signature   TEXT NOT NULL,
+    ignored_at  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS shelfmark_hidden (
     task_id     TEXT PRIMARY KEY,
     hidden_at   REAL NOT NULL

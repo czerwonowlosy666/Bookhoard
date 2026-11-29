@@ -439,6 +439,9 @@ def apply_metadata(book_id: int, meta: dict, status: str = "manual",
     if fields:
         allowed = [f for f in allowed if f in fields or f == "lc_url"]
     update = {k: meta[k] for k in allowed if k in meta and meta[k] not in (None, "", [])}
+    if "tags" in allowed and "tags" in meta:
+        # a match replaces ALL tags – none of the old ones are kept, even if the new edition has none
+        update["tags"] = list(meta.get("tags") or [])
     if "tags" in update:
         from .genres import blocked
         bl = blocked()

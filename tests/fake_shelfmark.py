@@ -5,6 +5,7 @@ import time
 from flask import Flask, Response, jsonify, request, session
 
 KEY = "test-key"
+state_big = [False]  # demo: serve visible thumbnails
 USER, PASSWORD = "admin", "hasło-123"
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4"
        b"\x89\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82")
@@ -16,7 +17,7 @@ def release(md5, title, author, fmt="epub", lang="pl"):
             "info_url": f"https://example.org/md5/{md5}", "protocol": "http", "indexer": "Direct Download",
             "seeders": None, "peers": None, "content_type": "ebook",
             "extra": {"author": author, "publisher": "Wydawnictwo", "year": "2015", "language": lang,
-                      "preview": f"/api/covers/{md5}?url=aGVsbG8=", "direct_download_provider": "annas_archive"}}
+                      "preview": f"/api/covers/{md5}?url=aGVsbG8=" + ("&big=1" if state_big[0] else ""), "direct_download_provider": "annas_archive"}}
 
 
 def make_app(state: dict) -> Flask:
@@ -105,6 +106,12 @@ def make_app(state: dict) -> Flask:
 
     @app.get("/api/covers/<cid>")
     def cover(cid):
+        if request.args.get("big"):
+            import io
+            from PIL import Image
+            buf = io.BytesIO()
+            Image.new("RGB", (200, 300), (40 + hash(cid) % 180, 90, 140)).save(buf, "PNG")
+            return Response(buf.getvalue(), mimetype="image/png")
         return Response(PNG, mimetype="image/png")
 
     return app

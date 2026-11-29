@@ -10,7 +10,7 @@ from pathlib import Path
 from flask import Blueprint, Flask, Response, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
-from . import annas, authors, backup, covers, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
+from . import annas, author_books, authors, backup, covers, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
 from .config import config
 
 log = logging.getLogger("bookhoard")
@@ -64,6 +64,7 @@ def stats():
                     "shelfmark_url": config.SHELFMARK_URL,
                     "write_cover_to_files": config.WRITE_COVER_TO_FILES,
                     "show_missing_volumes": config.SHOW_MISSING_VOLUMES,
+                    "show_missing_author_books": config.SHOW_MISSING_AUTHOR_BOOKS,
                     "shelfmark": shelfmark.enabled()})
 
 
@@ -483,7 +484,17 @@ def merge_selected():
 
 @api.get("/api/maintenance/repair")
 def repair_plan():
-    return jsonify({"books": repair.plan(), "tag_case": repair.tag_case_duplicates()})
+    books, ignored = repair.scan()
+    if request.args.get("ignored"):
+        return jsonify({"books": ignored})
+    return jsonify({"books": books, "tag_case": repair.tag_case_duplicates(), "ignored": len(ignored)})
+
+
+@api.post("/api/maintenance/repair/ignore")
+def repair_ignore():
+    d = request.get_json(force=True) or {}
+    ids = [int(x) for x in d.get("book_ids") or []]
+    return jsonify({"changed": repair.ignore(ids, on=d.get("ignore", True) is not False)})
 
 
 @api.post("/api/maintenance/repair")
@@ -565,6 +576,14 @@ def author_refresh():
     if not name:
         abort(400)
     return jsonify(authors.refresh(name))
+
+
+@api.get("/api/authors/missing")
+def author_missing():
+    name = db.display_name(request.args.get("name", ""))
+    if not name:
+        abort(400)
+    return jsonify(author_books.missing(name, refresh=request.args.get("refresh") == "1"))
 
 
 @api.post("/api/authors/photo")

@@ -41,6 +41,8 @@ class Config:
     AUTO_AUTHOR_PHOTOS = _bool("AUTO_AUTHOR_PHOTOS", True)
     # series pages list the volumes you don't have yet (from the cycle page on lubimyczytac)
     SHOW_MISSING_VOLUMES = _bool("SHOW_MISSING_VOLUMES", True)
+    # author pages list the author's books you don't have yet (from lubimyczytac's search)
+    SHOW_MISSING_AUTHOR_BOOKS = _bool("SHOW_MISSING_AUTHOR_BOOKS", True)
     # which lubimyczytac labels become tags: "categories" (genres only) or "all" (genres + reader tags)
     LC_TAG_SOURCE = os.environ.get("LC_TAG_SOURCE", "categories").lower()
     # keep only genre tags (see app/genres.py) from lubimyczytac and from files' own metadata

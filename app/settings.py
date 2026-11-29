@@ -30,6 +30,7 @@ SPEC: dict[str, tuple[str, object]] = {
     "HIRES_COVERS": ("bool", None),
     "AUTO_AUTHOR_PHOTOS": ("bool", None),
     "SHOW_MISSING_VOLUMES": ("bool", None),
+    "SHOW_MISSING_AUTHOR_BOOKS": ("bool", None),
     "AA_DEFAULT_LANG": ("choice", LANGS),
     "AA_DEFAULT_EXT": ("choice", EXTS),
     "SEARCH_SOURCE": ("choice", ["auto", "libgen", "annas"]),
