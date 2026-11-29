@@ -80,7 +80,7 @@ def _run(ids: list[int], mode: str, match_unmatched: bool, review: bool,
                 if lubimyczytac.verify(details, book["title"], book["authors"]) < config.LC_MIN_SCORE:
                     url, details = None, None
             if not url and match_unmatched:
-                details = lubimyczytac.match(book["title"], book["authors"], book.get("isbn"))
+                details = lubimyczytac.match(book["title"], book["authors"], book.get("isbn"), index=book.get("series_index"))
                 if details:
                     url = details["lc_url"]
                     db.update_book(bid, {"lc_url": url})

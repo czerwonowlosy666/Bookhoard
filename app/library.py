@@ -418,7 +418,7 @@ def auto_match(book_id: int) -> None:
     if not book:
         return
     try:
-        details = lubimyczytac.match(book["title"], book["authors"], book.get("isbn"))
+        details = lubimyczytac.match(book["title"], book["authors"], book.get("isbn"), index=book.get("series_index"))
     except Exception as e:  # network trouble shouldn't break imports
         log.warning("lubimyczytac lookup failed for %s: %s", book_id, e)
         return

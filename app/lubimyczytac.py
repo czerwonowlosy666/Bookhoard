@@ -89,21 +89,37 @@ def _get_json(url: str):
     return r.json()
 
 
+def _suggestion_items(data, kind: str) -> list[dict]:
+    """Items of one kind ("books", "authors") from /searcher/getsuggestions.
+
+    Current format (2026): {"items": {"books": {"results": [...]}, "authors": {...}}};
+    older one: a flat list of {"category": "book"|"author", ...}."""
+    if isinstance(data, dict):
+        group = ((data.get("items") or {}).get(kind) or {})
+        return [x for x in group.get("results") or [] if isinstance(x, dict)]
+    if isinstance(data, list):
+        cat = kind.rstrip("s")
+        return [x for x in data if isinstance(x, dict) and x.get("category", "book") == cat]
+    return []
+
+
 def parse_suggestions(data, limit: int = 12) -> list[dict]:
-    """Parse the JSON from /searcher/getsuggestions (the site's own autocomplete)."""
+    """Parse the JSON from /searcher/getsuggestions (the site's own autocomplete). Books only –
+    audiobook entries (/audiobook/… pages) are skipped."""
     results = []
-    for item in data if isinstance(data, list) else []:
-        if not isinstance(item, dict) or item.get("category", "book") != "book":
-            continue
+    for item in _suggestion_items(data, "books"):
         url = item.get("url") or ""
+        if item.get("bookFormat") not in (None, "ksiazka", "ebook") or "/audiobook/" in url:
+            continue
         m = re.search(r"/ksiazka/(\d+)", url)
         book_id = str(item.get("id") or (m.group(1) if m else ""))
         title = _clean(item.get("title"))
         if not book_id or not title:
             continue
-        authors = [_clean(a.get("fullname")) for a in item.get("authors") or []
-                   if isinstance(a, dict) and a.get("fullname")]
+        people = item.get("authors") or ([item["author"]] if isinstance(item.get("author"), dict) else [])
+        authors = [_clean(a.get("fullname")) for a in people if isinstance(a, dict) and a.get("fullname")]
         cover = item.get("cover")
+        isbn = re.sub(r"[^0-9X]", "", str(item.get("isbn") or "").upper()) or None
         results.append({
             "id": book_id,
             "title": title,
@@ -111,6 +127,7 @@ def parse_suggestions(data, limit: int = 12) -> list[dict]:
             "url": urljoin(BASE, url) if url else f"{BASE}/ksiazka/{book_id}",
             "cover_url": urljoin(BASE, cover) if cover else None,
             "series": None,
+            "isbn": isbn,
             "rating": None,  # the suggestion "rating" field has an undocumented scale
         })
         if len(results) >= limit:
@@ -118,11 +135,15 @@ def parse_suggestions(data, limit: int = 12) -> list[dict]:
     return results
 
 
+def suggest(query: str, limit: int = 12) -> list[dict]:
+    """The site's autocomplete – best for a plain title (adding the author name confuses it)."""
+    return parse_suggestions(_get_json(f"{BASE}/searcher/getsuggestions?phrase={quote_plus(query)}"), limit)
+
+
 def search(query: str, limit: int = 12) -> list[dict]:
     # 1) JSON autocomplete endpoint – cheap and stable when it works
     try:
-        found = parse_suggestions(
-            _get_json(f"{BASE}/searcher/getsuggestions?phrase={quote_plus(query)}"), limit)
+        found = suggest(query, limit)
         if found:
             return found
     except Exception:
@@ -300,74 +321,221 @@ def fetch_series(url: str) -> dict:
     return parse_series_page(str(soup), url)
 
 
-def score(candidate: dict, title: str, authors: list[str]) -> float:
-    t = _sim(title, candidate["title"])
+ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10,
+         "xi": 11, "xii": 12, "xiii": 13, "xiv": 14, "xv": 15}
+VOL_WORD = r"(?:tom|t\.|ksi[eę]ga|cz[eę][sś][cć]|cz\.|vol\.?|volume|book|part|#)"
+JUNK = re.compile(r"(opracowanie|streszczenie|analiza|interpretacja|\bbryk\b|\bpakiet|\bkomplet|\bzestaw|\bbox\b|"
+                  r"kolekcja|materia[lł]y pomocnicze|pomocnik|ćwiczenia|z opracowaniem|powie[sś][cć] graficzna|"
+                  r"\bkomiks|do kolorowania|kucharska|i filozofia|adaptacj|na motywach|graphic novel|companion)", re.I)
+UNKNOWN_AUTHORS = {"unknown", "nieznany", "autor nieznany", "anonim", "anonymous", "various", "praca zbiorowa"}
+
+
+def _volume_numbers(title: str) -> tuple[str, set[int]]:
+    """("Pan Lodowego Ogrodu - księga II" → ("pan lodowego ogrodu", {2})). Volume markers are cut
+    from the title; other numbers stay in it ("Rok 1984", "Odyseja kosmiczna 2010")."""
+    t = unicodedata.normalize("NFC", title or "")
+    nums: set[int] = set()
+
+    def take(m):
+        v = m.group(1).lower()
+        n = int(v) if v.isdigit() else ROMAN.get(v)
+        if n is not None and n < 100:
+            nums.add(n)
+            return " "
+        return m.group(0)
+
+    t = re.sub(rf"[\s.,:;–—-]*\(?\b{VOL_WORD}\s*([0-9]{{1,2}}|[ivxIVX]{{1,4}})\b\)?", take, t, flags=re.I)
+    t = re.sub(r"\((\d{1,2})\)", take, t)                      # "Opowiem ci o zbrodni (2)"
+    t = re.sub(r"(?<=\D)\s+(\d{1,2})\s*$", take, t)            # "Opowiem ci o zbrodni 2"
+    t = re.sub(r"[\s.,:;–—-]+([IVX]{1,4})\s*$", take, t)        # "Diuna II" (capitals only)
+    return _norm(t), nums
+
+
+def _name_tokens(name: str) -> list[str]:
+    return [x for x in _norm(name).split() if x]
+
+
+def author_score(ours: list[str], theirs: list[str]) -> float:
+    """1.0 same person, ~0.9 same surname, low for other people. Word order and initials don't matter
+    ("Sapkowski Andrzej", "J.R.R. Tolkien" = "John Ronald Reuel Tolkien")."""
+    best = 0.0
+    for a in ours:
+        ta = _name_tokens(a)
+        for b in theirs:
+            tb = _name_tokens(b)
+            if not ta or not tb:
+                continue
+            if sorted(ta) == sorted(tb):
+                return 1.0
+            long_a = {x for x in ta if len(x) > 2}
+            long_b = {x for x in tb if len(x) > 2}
+            common = long_a & long_b
+            surnames = {ta[-1], ta[0], tb[-1], tb[0]}
+            if common & surnames and (len(common) > 1 or common - {ta[0], tb[0]} or ta[0] == tb[-1] or tb[0] == ta[-1]):
+                # same surname – are the first names compatible (equal, or matching initials)?
+                rest_a = [x for x in ta if x not in common]
+                rest_b = [x for x in tb if x not in common]
+                ok = not rest_a or not rest_b or rest_a[0][0] == rest_b[0][0]
+                best = max(best, 0.95 if ok else 0.35)  # same surname, other first name: another person
+            else:
+                # spelling variants ("Dostojewski"/"Dostoevsky"): only a near-identical whole name counts
+                r = SequenceMatcher(None, " ".join(sorted(ta)), " ".join(sorted(tb))).ratio()
+                best = max(best, r if r >= 0.85 else r * 0.4)
+    return best
+
+
+def _title_sim(a: str, b: str) -> float:
+    """1.0 for the same title; a title that only *starts* the other one ("Hobbit" / "Hobbit, czyli tam
+    i z powrotem", but also "Solaris" / "Solaris. Niezwyciężony") is a weak match."""
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    r = SequenceMatcher(None, a, b).ratio()
+    if b.startswith(a + " ") or a.startswith(b + " "):
+        r = max(r, 0.7)
+    return r
+
+
+def title_score(ours: str, theirs: str, index: float | None = None) -> float:
+    base_a, nums_a = _volume_numbers(ours)
+    base_b, nums_b = _volume_numbers(theirs)
+    t = _title_sim(base_a, base_b)
+    if not nums_a and index is not None and float(index).is_integer():
+        nums_a_known = {int(index)} if nums_b else set()
+    else:
+        nums_a_known = nums_a
+    if nums_a_known and nums_b:
+        if nums_a_known != nums_b:
+            t *= 0.5                      # another volume of the same series
+    elif nums_a_known and not nums_b:
+        t *= 0.75 if t < 1 or 1 not in nums_a_known else 0.95
+    elif nums_b and not nums_a:
+        t *= 0.85
+    if JUNK.search(theirs or "") and not JUNK.search(ours or ""):
+        t *= 0.6                          # study guides, box sets
+    return t
+
+
+def _known_authors(authors: list[str]) -> list[str]:
+    return [a for a in authors or [] if a and _norm(a) not in UNKNOWN_AUTHORS]
+
+
+def score(candidate: dict, title: str, authors: list[str], index: float | None = None) -> float:
+    t = title_score(title, candidate.get("title") or "", index)
+    authors = _known_authors(authors)
     if authors and candidate.get("authors"):
-        a = max(_sim(x, y) for x in authors for y in candidate["authors"])
-        # tolerate "Sapkowski Andrzej" vs "Andrzej Sapkowski"
-        a = max(a, max(_sim(" ".join(sorted(_norm(x).split())), " ".join(sorted(_norm(y).split())))
-                       for x in authors for y in candidate["authors"]))
-        return 0.65 * t + 0.35 * a
-    return t * 0.85
+        a = author_score(authors, candidate["authors"])
+        s = 0.6 * t + 0.4 * a
+        if a < 0.5:
+            s = min(s, 0.6)  # somebody else's book – never good enough to apply automatically
+        return s
+    return t * 0.7  # no author to compare: only a suggestion, never applied automatically
 
 
-def best_match(title: str, authors: list[str], isbn: str | None = None) -> dict | None:
+def _search_title(title: str) -> str:
+    """Title for searching: without "(2)", "tom 3" and the like."""
+    t = re.sub(r"\([^)]*\)|\[[^]]*\]", " ", title or "")
+    t = re.sub(rf"[\s.,:;–—-]*\b{VOL_WORD}\s*([0-9]{{1,2}}|[ivxIVX]{{1,4}})\b", " ", t, flags=re.I)
+    return _clean(t) or _clean(title)
+
+
+def _gather(queries: list[tuple[str, str]], title: str, authors: list[str], index=None) -> list[dict]:
+    """Run searches ("suggest" | "html", query) and score the merged candidates."""
+    uniq: dict[str, dict] = {}
+    done = set()
+    for kind, q in queries:
+        if not q or (kind, q) in done:
+            continue
+        done.add((kind, q))
+        try:
+            found = suggest(q) if kind == "suggest" else search_html(q)
+        except Exception as e:
+            log.info("lubimyczytac %s search for %r failed: %s", kind, q, e)
+            continue
+        for c in found:
+            c["score"] = round(score(c, title, authors, index), 3)
+            old = uniq.get(c["id"])
+            if old is None or c["score"] > old["score"] or (len(c.get("authors") or []) > len(old.get("authors") or [])):
+                if old is not None:  # keep the richer data (series from HTML, all authors)
+                    c = {**old, **{k: v for k, v in c.items() if v not in (None, [], "")}}
+                    c["score"] = round(score(c, title, authors, index), 3)
+                uniq[c["id"]] = c
+    return sorted(uniq.values(), key=lambda c: c["score"], reverse=True)
+
+
+def best_match(title: str, authors: list[str], isbn: str | None = None, index: float | None = None) -> dict | None:
     """Best search candidate, scored by title + author similarity.
 
-    An ISBN is only used to find extra candidates – it is never trusted on its own
-    (the suggestions endpoint doesn't search ISBNs and can return an unrelated book).
+    The site's autocomplete with the bare title finds the right book far more often than the
+    full search with "title author" (which prefers books *about* the author), so that goes first.
+    An ISBN only adds candidates – it is never trusted on its own.
     """
-    found: list[dict] = []
+    st = _search_title(title)
+    authors = _known_authors(authors)
+    queries = [("suggest", st)]
     if isbn:
-        try:
-            found += search_html(isbn, limit=5)
-        except Exception:
-            pass
-    q = f"{title} {authors[0]}" if authors else title
-    try:
-        found += search(q)
-    except Exception:
-        pass
-    if authors and not any(score(c, title, authors) >= 0.7 for c in found):
-        try:
-            found += search(title)
-        except Exception:
-            pass
-    uniq: dict[str, dict] = {}
-    for c in found:
-        c["score"] = round(score(c, title, authors), 3)
-        if c["id"] not in uniq or c["score"] > uniq[c["id"]]["score"]:
-            uniq[c["id"]] = c
-    ranked = sorted(uniq.values(), key=lambda c: c["score"], reverse=True)
+        queries.append(("html", re.sub(r"[^0-9Xx]", "", isbn)))
+    ranked = _gather(queries, title, authors, index)
+    if not ranked or ranked[0]["score"] < 0.97:  # not an exact title + author yet: look further
+        more = [("html", st)]
+        if authors:
+            surname = _name_tokens(authors[0])[-1:] or [""]
+            more += [("suggest", f"{st} {surname[0]}"), ("html", f"{st} {authors[0]}")]
+        ranked = _merge(ranked, _gather(more, title, authors, index))
+    if isbn and ranked:
+        digits = re.sub(r"[^0-9X]", "", isbn.upper())
+        for c in ranked:  # same ISBN *and* a plausible title/author: a small nudge
+            if c.get("isbn") and c["isbn"] == digits and c["score"] >= 0.6:
+                c["score"] = round(min(1.0, c["score"] + 0.1), 3)
+        ranked.sort(key=lambda c: c["score"], reverse=True)
     return ranked[0] if ranked else None
 
 
-def verify(details: dict, title: str, authors: list[str], isbn: str | None = None) -> float:
+def _merge(a: list[dict], b: list[dict]) -> list[dict]:
+    uniq = {c["id"]: c for c in a}
+    for c in b:
+        if c["id"] not in uniq or c["score"] > uniq[c["id"]]["score"]:
+            uniq[c["id"]] = c
+    return sorted(uniq.values(), key=lambda c: c["score"], reverse=True)
+
+
+def verify(details: dict, title: str, authors: list[str], isbn: str | None = None,
+           index: float | None = None) -> float:
     """How well a fetched book page matches our book (0..1). Same scale as score()."""
-    s = score({"title": details.get("title") or "", "authors": details.get("authors") or []}, title, authors)
+    cand = {"title": details.get("title") or "", "authors": details.get("authors") or []}
+    s = score(cand, title, authors, index)
+    if details.get("series") and details.get("series_index") is not None and index is not None:
+        if float(details["series_index"]) != float(index) and _sim(_search_title(title), details["title"]) < 1:
+            s *= 0.8  # the book page says it's another volume
     if isbn and details.get("isbn") and re.sub(r"[^0-9X]", "", isbn.upper()) == details["isbn"].upper():
         s = min(1.0, s + 0.15)  # a matching ISBN helps, but can't rescue a wrong title/author
     return round(s, 3)
 
 
 def match(title: str, authors: list[str], isbn: str | None = None,
-          min_score: float | None = None) -> dict | None:
+          min_score: float | None = None, index: float | None = None) -> dict | None:
     """Find, fetch and *verify* the lubimyczytac page for a book. None when not confident."""
     min_score = config.LC_MIN_SCORE if min_score is None else min_score
-    best = best_match(title, authors, isbn)
+    best = best_match(title, authors, isbn, index)
     if not best or best["score"] < min_score:
         return None
     details = fetch_book(best["url"])
-    if verify(details, title, authors, isbn) < min_score:
+    if verify(details, title, authors, isbn, index) < min_score:
         return None
     return details
 
 
-def candidates(title: str, authors: list[str], query: str | None = None) -> list[dict]:
-    found = search(query or (f"{title} {authors[0]}" if authors else title))
-    for c in found:
-        c["score"] = round(score(c, title, authors), 3)
-    return sorted(found, key=lambda c: c["score"], reverse=True)
+def candidates(title: str, authors: list[str], query: str | None = None, index: float | None = None) -> list[dict]:
+    """Candidates for the "Match with lubimyczytac" dialog, best first."""
+    if query:
+        queries = [("suggest", query), ("html", query)]
+    else:
+        st = _search_title(title)
+        queries = [("suggest", st), ("html", st)]
+        if _known_authors(authors):
+            queries.append(("html", f"{st} {_known_authors(authors)[0]}"))
+    return _gather(queries, title, authors, index)[:20]
 
 
 # ------------------------------------------------------------------ book page
@@ -578,9 +746,9 @@ def find_author(name: str) -> dict | None:
     candidates: list[dict] = []
     try:
         data = _get_json(f"{BASE}/searcher/getsuggestions?phrase={quote_plus(name)}")
-        for item in data if isinstance(data, list) else []:
-            if isinstance(item, dict) and item.get("category") == "author" and item.get("url"):
-                candidates.append({"name": _clean(item.get("title") or item.get("fullname")),
+        for item in _suggestion_items(data, "authors"):
+            if item.get("url") and "/autor/" in item["url"]:
+                candidates.append({"name": _clean(item.get("fullname") or item.get("title")),
                                    "url": urljoin(BASE, item["url"])})
     except Exception:
         pass

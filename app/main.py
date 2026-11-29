@@ -353,7 +353,7 @@ def cover_candidates(book_id: int):
     src = request.args.get("source") or "all"
 
     def lc():
-        found = lubimyczytac.candidates(b["title"], b["authors"], q)
+        found = lubimyczytac.candidates(b["title"], b["authors"], q, index=b.get("series_index"))
         return [{"source": "lubimyczytac", "label": "lubimyczytac", "title": c["title"], "authors": c["authors"],
                  "cover_url": c["cover_url"], "url": c["url"], "score": c.get("score")}
                 for c in found if c.get("cover_url")][:10]
@@ -734,7 +734,7 @@ def tags_block():
 def lc_candidates(book_id: int):
     b = _book_or_404(book_id)
     try:
-        return jsonify(lubimyczytac.candidates(b["title"], b["authors"], request.args.get("q") or None))
+        return jsonify(lubimyczytac.candidates(b["title"], b["authors"], request.args.get("q") or None, index=b.get("series_index")))
     except Exception as e:
         return jsonify({"error": str(e)}), 502
 

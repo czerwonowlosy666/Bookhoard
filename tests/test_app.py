@@ -759,10 +759,10 @@ def test_cover_editing():
 
 def test_verified_matching():
     """An ISBN search that returns an unrelated book must not be applied."""
-    orig = (lubimyczytac.search, lubimyczytac.search_html, lubimyczytac.fetch_book)
+    orig = (lubimyczytac.suggest, lubimyczytac.search_html, lubimyczytac.fetch_book)
     odyseja = {"id": "1", "title": "Odyseja kosmiczna 2010", "authors": ["Arthur C. Clarke"],
                "url": "https://lubimyczytac.pl/ksiazka/1/x", "cover_url": None, "series": None, "rating": None}
-    lubimyczytac.search = lambda q, limit=12: [dict(odyseja)]
+    lubimyczytac.suggest = lambda q, limit=12: [dict(odyseja)]
     lubimyczytac.search_html = lambda q, limit=12: [dict(odyseja)]
     lubimyczytac.fetch_book = lambda url: {"title": "Odyseja kosmiczna 2010", "authors": ["Arthur C. Clarke"],
                                            "isbn": "9788367176804", "lc_url": url, "tags": []}
@@ -772,7 +772,7 @@ def test_verified_matching():
         assert lubimyczytac.match("Śmierci ulotny woal", ["Ryszard Ćwirlej"], "9788367176804") is None
         assert lubimyczytac.match("Odyseja kosmiczna 2010", ["Arthur C. Clarke"])["title"] == "Odyseja kosmiczna 2010"
     finally:
-        lubimyczytac.search, lubimyczytac.search_html, lubimyczytac.fetch_book = orig
+        lubimyczytac.suggest, lubimyczytac.search_html, lubimyczytac.fetch_book = orig
 
 
 def test_migration_from_single_file_schema():
@@ -1633,3 +1633,54 @@ def test_updater_keeps_container_settings_drops_image_defaults():
     assert body["HostConfig"]["Binds"] == ["/mnt/user/appdata/bookhoard:/data"]
     ep = body["NetworkingConfig"]["EndpointsConfig"]["br0"]
     assert ep["IPAMConfig"]["IPv4Address"] == "192.168.1.50" and ep["Aliases"] == ["books"] and extra == {}
+
+
+def test_lc_matching_real_cases(monkeypatch):
+    """Real lubimyczytac search results (Nov 2026): the right edition must win, and other people's
+    books, study guides, graphic novels and other volumes must not be applied."""
+    import json as _json
+    F = _json.loads((FIX / "lc_match_cases.json").read_text())
+
+    def sug(q, limit=12):
+        data = {"items": {"books": {"results": [
+            {"id": i, "title": t, "url": f"/{'ksiazka' if f == 'k' else 'audiobook'}/{i}/x",
+             "author": {"fullname": a}, "bookFormat": "ksiazka" if f == "k" else "audiobook"}
+            for i, t, a, f in F["suggest"].get(q, [])]}}}
+        return lubimyczytac.parse_suggestions(data, limit)
+
+    def html(q, limit=12):
+        return [{"id": str(i), "title": t, "authors": a.split("|"), "url": f"https://lubimyczytac.pl/ksiazka/{i}/x",
+                 "cover_url": None, "series": None, "rating": None} for i, t, a in F["html"].get(q, [])]
+
+    monkeypatch.setattr(lubimyczytac, "suggest", sug)
+    monkeypatch.setattr(lubimyczytac, "search_html", html)
+    wrong = []
+    for title, authors, idx, want in F["cases"]:
+        b = lubimyczytac.best_match(title, authors, None, idx)
+        got = int(b["id"]) if b and b["score"] >= 0.72 else None
+        if got != want:
+            wrong.append((title, authors, b and b["title"], b and b["score"]))
+    assert not wrong, wrong
+    # the dialog lists the right book first too
+    c = lubimyczytac.candidates("Solaris", ["Stanisław Lem"])
+    assert c[0]["id"] == "5216768"
+
+
+def test_lc_suggestions_current_format():
+    data = {"items": {"books": {"results": [
+        {"id": 5, "title": "Lux perpetua", "url": "https://lubimyczytac.pl/ksiazka/5/lux", "isbn": "978-83-7578-141-0",
+         "author": {"fullname": "Andrzej Sapkowski"}, "bookFormat": "ksiazka", "cover": "https://s/x.jpg"},
+        {"id": 6, "title": "Lux Perpetua", "url": "https://lubimyczytac.pl/audiobook/6/lux",
+         "author": {"fullname": "Andrzej Sapkowski"}, "bookFormat": "audiobook"}]},
+        "authors": {"results": [{"id": 3291, "fullname": "Andrzej Sapkowski", "url": "https://lubimyczytac.pl/autor/3291/x"}]}}}
+    out = lubimyczytac.parse_suggestions(data)
+    assert [(b["id"], b["authors"], b["isbn"]) for b in out] == [("5", ["Andrzej Sapkowski"], "9788375781410")]
+    assert lubimyczytac._suggestion_items(data, "authors")[0]["fullname"] == "Andrzej Sapkowski"
+    assert lubimyczytac.author_score(["Sapkowski Andrzej"], ["Andrzej Sapkowski"]) == 1.0
+    assert lubimyczytac.author_score(["J. R. R. Tolkien"], ["J.R.R. Tolkien"]) == 1.0
+    assert lubimyczytac.author_score(["Frank Herbert"], ["Brian Herbert"]) < 0.7
+    assert lubimyczytac.author_score(["Katarzyna Bonda"], ["Katarzyna Grochola"]) < 0.5
+    assert lubimyczytac.author_score(["Andrzej Sapkowski"], ["Andrzej W. Sawicki"]) < 0.5
+    assert lubimyczytac._volume_numbers("Pan Lodowego Ogrodu - księga III") == ("pan lodowego ogrodu", {3})
+    assert lubimyczytac._volume_numbers("Rok 1984") == ("rok 1984", set())
+    assert lubimyczytac._volume_numbers("Opowiem ci o zbrodni (2)") == ("opowiem ci o zbrodni", {2})
