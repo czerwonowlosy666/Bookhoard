@@ -669,6 +669,23 @@ async function renderAuthors() {
   draw(state.nameOrder);
   if (job.running) authorsTimer = setTimeout(renderAuthors, 3000);
 }
+/* "Andrzej Sapkowski (ur. 21 czerwca 1948 w Łodzi) – polski pisarz fantasy, …. Kolejne zdanie."
+   → "Polski pisarz fantasy, …": who the author is, in one sentence */
+function shortBio(bio, max = 190) {
+  let s = String(bio || "").trim().split(/\n\s*\n/)[0].replace(/\s+/g, " ");
+  if (!s) return "";
+  s = s.replace(/^([^()]{0,80}?)\s*\([^()]{0,120}\)/, "$1");  // "(ur. 1948 w Łodzi)", "(born …)"
+  const dash = /^.{0,200}?(?:\)|[^\s(]{2,})\s+[–—-]\s+(.+)$/.exec(s);
+  if (dash) s = dash[1];
+  const ABBR = /(?:^|\s)(?:ur|zm|m\.in|św|r|tzw|np|ok|dr|prof|im|gen|ks|tj|wł|ang|pol|al|in|St|Jr|Mr|Dr|[A-ZĄĆĘŁŃÓŚŹŻ])\.$/;
+  let cut = s.length;
+  for (const m of s.matchAll(/[.!?](?=\s+["„(]?[A-ZĄĆĘŁŃÓŚŹŻ0-9])/g)) {
+    if (!ABBR.test(s.slice(0, m.index + 1))) { cut = m.index + 1; break; }
+  }
+  s = s.slice(0, cut).trim();
+  if (s.length > max) s = s.slice(0, max).replace(/[\s,;:–-]+\S*$/, "") + "…";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 async function renderAuthor(name) {
   markActiveNav();
   const view = $("#view");
@@ -684,16 +701,17 @@ async function renderAuthor(name) {
   const groups = {}, standalone = [];
   for (const b of a.books) (b.series ? (groups[b.series] ||= []) : standalone).push(b);
   const portrait = a.photo ? `<img src="${photoUrl}" alt="">` : `<span class="initials">${esc(initials(name))}</span>`;
-  const credit = a.photo && a.photo_source && a.photo_source !== "manual"
-    ? `<div class="photo-credit">${t("Photo")}: ${a.photo_page ? `<a href="${esc(a.photo_page)}" target="_blank" rel="noopener">${esc(a.photo_source)} ↗</a>` : esc(a.photo_source)}</div>` : "";
+  const creditText = a.photo && a.photo_source && a.photo_source !== "manual" ? `${t("Photo")}: ${a.photo_source}` : "";
+  const short = shortBio(a.bio);
+  const credit = short ? `<div class="short-bio">${esc(short)}</div>` : "";
   const bioCredit = a.bio && a.bio_source ? ` <a class="bio-src" href="${esc(a.bio_source)}" target="_blank" rel="noopener">Wikipedia ↗</a>` : "";
   view.innerHTML = `<a class="back-link" href="#/authors">‹ Authors</a>
     <div class="hero author-page" style="${heroTint(first?.cover_color, name)}">
       ${bg ? `<div class="hero-bg" style="background-image:url('${bg}')"></div>` : ""}
-      <div class="hero-inner"><div class="portrait-col"><div class="big-portrait" id="author-photo" title="${esc(t("Change photo"))}">${portrait}<span class="photo-edit">✎</span></div>${credit}</div><div>
+      <div class="hero-inner"><div class="portrait-col"><div class="big-portrait" id="author-photo" title="${esc(t("Change photo") + (creditText ? " · " + creditText : ""))}">${portrait}<span class="photo-edit">✎</span></div>${credit}</div><div>
         <div class="kicker">Author</div><h1>${esc(an(name))}</h1>
         <div class="sub">${dates ? esc(dates) + " · " : ""}${t(plural(a.total, "book") + " in your library")}${Object.keys(groups).length ? " · " + plural(Object.keys(groups).length, "series").replace("seriess", "series") : ""}</div>
-        ${a.bio ? `<div class="author-bio ${a.bio.length > 360 ? "clamped" : ""}" id="author-bio">${esc(a.bio)}${bioCredit}</div>` : ""}
+        ${a.bio && a.bio.length > short.length + 40 ? `<div class="author-bio ${a.bio.length > 360 ? "clamped" : ""}" id="author-bio">${esc(a.bio)}${bioCredit}</div>` : ""}
         <div class="hero-actions">
           ${a.bio && a.bio.length > 360 ? `<button class="btn" id="bio-more">Read more</button>` : ""}
           ${a.lc_url ? `<a class="btn" href="${esc(a.lc_url)}" target="_blank" rel="noopener">lubimyczytac ↗</a>` : ""}
