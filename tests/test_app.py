@@ -1597,3 +1597,39 @@ def test_repair_ignore():
     c.post("/api/maintenance/repair/ignore", json={"book_ids": [bk["id"]], "ignore": False}, headers=AUTH)
     assert c.get("/api/maintenance/repair", headers=AUTH).get_json()["ignored"] == 0
     library.delete_book(bk["id"])
+
+
+def test_assets_are_versioned_and_index_not_cached():
+    c = client()
+    r = c.get("/", headers=AUTH)
+    html = r.get_data(as_text=True)
+    assert "no-store" in r.headers["Cache-Control"]
+    v = c.get("/api/version", headers=AUTH).json["version"]
+    assert f'/static/app.js?v={v}"' in html and f'/static/app.css?v={v}"' in html
+    assert "immutable" in c.get(f"/static/app.js?v={v}").headers["Cache-Control"]
+    assert "immutable" not in c.get("/static/app.js").headers.get("Cache-Control", "")
+
+
+def test_updater_keeps_container_settings_drops_image_defaults():
+    from app.updater import build_create_body
+    old = {
+        "Id": "abc123def456",
+        "Config": {"Hostname": "abc123def456", "Image": "bookhoard:latest",
+                   "Env": ["APP_USER=me", "PUID=99", "PATH=/usr/local/bin", "PUID_DEFAULT=1000"],
+                   "Labels": {"net.unraid.docker.managed": "dockerman", "org.opencontainers.image.title": "Bookhoard"},
+                   "Cmd": ["gunicorn", "old"], "Entrypoint": ["/app/entrypoint.sh"],
+                   "ExposedPorts": {"8080/tcp": {}}, "Volumes": {"/data": {}}},
+        "HostConfig": {"Binds": ["/mnt/user/appdata/bookhoard:/data"], "NetworkMode": "br0",
+                       "PortBindings": {"8080/tcp": [{"HostPort": "8080"}]}},
+        "NetworkSettings": {"Networks": {"br0": {"IPAMConfig": {"IPv4Address": "192.168.1.50"},
+                                                  "Aliases": ["abc123def456", "books"], "MacAddress": "02:42:aa"}}},
+    }
+    image = {"Config": {"Env": ["PATH=/usr/local/bin", "PUID_DEFAULT=1000"], "Cmd": ["gunicorn", "old"],
+                        "Entrypoint": ["/app/entrypoint.sh"], "Labels": {"org.opencontainers.image.title": "Bookhoard"}}}
+    body, extra = build_create_body(old, image, "bookhoard:latest")
+    assert body["Env"] == ["APP_USER=me", "PUID=99"]
+    assert body["Labels"] == {"net.unraid.docker.managed": "dockerman"}
+    assert "Cmd" not in body and "Entrypoint" not in body and "Hostname" not in body and "Volumes" not in body
+    assert body["HostConfig"]["Binds"] == ["/mnt/user/appdata/bookhoard:/data"]
+    ep = body["NetworkingConfig"]["EndpointsConfig"]["br0"]
+    assert ep["IPAMConfig"]["IPv4Address"] == "192.168.1.50" and ep["Aliases"] == ["books"] and extra == {}

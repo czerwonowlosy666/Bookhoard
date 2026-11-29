@@ -2423,4 +2423,18 @@ function init() {
   pollDownloads();
   watchTagSync(false);
 }
+/* after an update, an open tab still runs the old code: notice it and reload */
+const APP_VERSION = new URL(document.currentScript?.src || location.href).searchParams.get("v");
+async function checkVersion() {
+  if (!APP_VERSION || document.hidden) return;
+  try {
+    const { version } = await (await fetch("/api/version", { cache: "no-store" })).json();
+    if (version && version !== APP_VERSION && !$("#update-notice")) {
+      document.body.insertAdjacentHTML("beforeend", `<div class="toast" id="update-notice" style="cursor:pointer">${t("Bookhoard was updated – click to reload")}</div>`);
+      const n = $("#update-notice"); $("#toasts").append(n); n.onclick = () => location.reload();
+    }
+  } catch (e) { /* offline */ }
+}
+document.addEventListener("visibilitychange", checkVersion);
+setInterval(checkVersion, 10 * 60 * 1000);
 init();

@@ -943,9 +943,37 @@ def create_app(start_background: bool = True) -> Flask:
     def healthz():
         return "ok"
 
+    import hashlib
+    import re as _re
+
+    def _asset_version() -> str:
+        """Changes with every update: a hash of all files in app/static."""
+        h = hashlib.sha1()
+        for f in sorted(STATIC.rglob("*")):
+            if f.is_file():
+                h.update(f.name.encode()); h.update(f.read_bytes())
+        return h.hexdigest()[:10]
+
+    version = _asset_version()
+    index_html = _re.sub(r'((?:href|src)=")(/static/[^"?#]+)"', lambda m: f'{m.group(1)}{m.group(2)}?v={version}"',
+                         (STATIC / "index.html").read_text(encoding="utf-8"))
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0  # static files: always revalidate (cheap 304s)
+
+    @app.after_request
+    def _static_cache(resp):
+        # versioned asset URLs never change content, so the browser may keep them; everything else revalidates
+        if request.path.startswith("/static/") and request.args.get("v") == version and resp.status_code == 200:
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return resp
+
     @app.get("/")
     def index():
-        return send_from_directory(STATIC, "index.html")
+        # never cached: after an update the browser must load the new app.js / app.css right away
+        return Response(index_html, mimetype="text/html", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+    @app.get("/api/version")
+    def app_version():
+        return jsonify({"version": version})
 
     @app.get("/favicon.ico")
     def favicon():

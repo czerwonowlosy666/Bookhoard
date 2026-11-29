@@ -237,6 +237,7 @@ window.I18N_PL = {
   "{0} editions in other languages are not shown (Settings → Polish books only).": "Pominięto wydania w innych językach: {0} (Ustawienia → Tylko polskie książki).",
   "Polish books only": "Tylko polskie książki",
   "Missing books leave out English and other foreign-language editions listed on lubimyczytac.": "Brakujące książki pomijają wydania angielskie i inne obcojęzyczne z lubimyczytac.",
+  "Bookhoard was updated – click to reload": "Bookhoard został zaktualizowany – kliknij, aby przeładować",
   "Proposed fixes": "Proponowane poprawki", "Review & repair": "Przejrzyj i napraw", "✓ Every book matches its files.": "✓ Każda książka zgadza się ze swoimi plikami.",
   "After repairing, use ✦ / “Match with lubimyczytac” to fill in details again — matches are now double-checked against the title and author.": "Po naprawie użyj ✦ / „Dopasuj z lubimyczytac”, aby ponownie uzupełnić dane — dopasowania są teraz sprawdzane z tytułem i autorem.",
 

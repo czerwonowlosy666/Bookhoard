@@ -76,7 +76,15 @@ Default paths:
 
 The container starts as root, fixes ownership of these folders, then runs as `PUID:PGID`, which Unraid sets to `99:100` (nobody:users), so the files stay accessible over SMB.
 
-Prefer to skip GitHub? Build the image on the server with `docker build -t bookhoard:latest /path/to/bookhoard` and change the template's *Repository* to `bookhoard:latest`. It runs fine that way, but Unraid's update check won't work.
+Prefer to build on the server? Set the template's *Repository* to `bookhoard:latest` and update with **`unraid/update.sh`** (one command in the Unraid terminal):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/czerwonowlosy666/Bookhoard/main/unraid/update.sh | bash
+```
+
+It downloads the newest code into an empty temporary folder (no git needed, no leftover files), builds `bookhoard:latest`, and **recreates** the `bookhoard` container from it with all its settings. Your data isn't touched. `docker restart` alone is not enough: a container keeps running the image it was created from. To build from a local folder instead (e.g. an unpacked zip): `bash update.sh /path/to/Bookhoard`.
+
+After an update the open browser tab shows "Bookhoard was updated – click to reload"; asset URLs carry a version, so the browser never mixes old and new files.
 
 ## Connect KOReader on the Kobo
 
