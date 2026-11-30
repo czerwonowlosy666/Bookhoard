@@ -1652,8 +1652,13 @@ def test_lc_matching_real_cases(monkeypatch):
         return [{"id": str(i), "title": t, "authors": a.split("|"), "url": f"https://lubimyczytac.pl/ksiazka/{i}/x",
                  "cover_url": None, "series": None, "rating": None} for i, t, a in F["html"].get(q, [])]
 
+    def catalogue(name):
+        return [{"id": str(i), "title": t, "authors": a.split("|"), "url": f"https://lubimyczytac.pl/ksiazka/{i}/x",
+                 "cover_url": None, "series": None, "rating": None} for i, t, a in F["author"].get(name, [])]
+
     monkeypatch.setattr(lubimyczytac, "suggest", sug)
     monkeypatch.setattr(lubimyczytac, "search_html", html)
+    monkeypatch.setattr(lubimyczytac, "author_catalogue", catalogue)
     wrong = []
     for title, authors, idx, want in F["cases"]:
         b = lubimyczytac.best_match(title, authors, None, idx)
@@ -1684,3 +1689,56 @@ def test_lc_suggestions_current_format():
     assert lubimyczytac._volume_numbers("Pan Lodowego Ogrodu - księga III") == ("pan lodowego ogrodu", {3})
     assert lubimyczytac._volume_numbers("Rok 1984") == ("rok 1984", set())
     assert lubimyczytac._volume_numbers("Opowiem ci o zbrodni (2)") == ("opowiem ci o zbrodni", {2})
+
+
+def test_lc_match_by_isbn_with_foreign_title(monkeypatch):
+    """A file with the English title but the Polish edition's ISBN still finds the Polish book –
+    only when the author agrees too."""
+    card = {"id": "5171604", "title": "Lśnienie", "authors": ["Stephen King"], "url": "https://lubimyczytac.pl/ksiazka/5171604/x",
+            "cover_url": None, "series": None, "rating": None}
+    monkeypatch.setattr(lubimyczytac, "suggest", lambda q, limit=12: [])
+    monkeypatch.setattr(lubimyczytac, "author_catalogue", lambda n: [])
+    monkeypatch.setattr(lubimyczytac, "search_html", lambda q, limit=12: [dict(card)] if q == "9788382158519" else [])
+    monkeypatch.setattr(lubimyczytac, "fetch_book", lambda url: {"title": "Lśnienie", "authors": ["Stephen King"],
+                                                                 "isbn": "9788382158519", "lc_url": url, "tags": []})
+    assert lubimyczytac.match("The Shining", ["Stephen King"], "978-83-8215-851-9")["title"] == "Lśnienie"
+    assert lubimyczytac.match("The Shining", ["Peter Straub"], "978-83-8215-851-9") is None
+    assert lubimyczytac.match("The Shining", ["Stephen King"]) is None  # no ISBN: titles differ
+
+
+def test_pen_names(monkeypatch):
+    from app import author_books, portraits, pseudonyms
+    c = client()
+    k = library.import_file(make_epub(TMP / "pen" / "lsnienie.epub", "Lśnienie", "Stephen King"), move=True)
+    b = library.import_file(make_epub(TMP / "pen" / "marsz.epub", "Wielki Marsz", "Richard Bachman"), move=True)
+    # automatic: Wikidata's pseudonym property + the bio
+    db.execute("INSERT OR IGNORE INTO authors (name) VALUES ('Stephen King')")
+    db.execute("UPDATE authors SET bio = ?, status = 'ok', photo_checked = 1 WHERE name = 'Stephen King'",
+               ("Amerykański pisarz. Publikował pod pseudonimem Richard Bachman, raz jako John Swithen. Mistrz horroru.",))
+    monkeypatch.setattr(portraits, "wikidata", lambda n: {"pseudonyms": ["Richard Bachman", "Beryl Evans"]})
+    r = c.get("/api/authors/profile?name=Stephen King&fetch=1", headers=AUTH).json
+    assert [p["name"] for p in r["pseudonyms"]] == ["Richard Bachman", "Beryl Evans", "John Swithen"]
+    assert [x["title"] for x in r["pseudonyms"][0]["books"]] == ["Wielki Marsz"]  # shown on King's page
+    assert [x["title"] for x in r["books"]] == ["Lśnienie"]
+    rb = c.get("/api/authors/profile?name=Richard Bachman", headers=AUTH).json
+    assert rb["real_names"] == ["Stephen King"]
+    assert db.get_book(b)["authors"] == ["Richard Bachman"]  # nothing renamed
+    # by hand: replaces the list and survives automatic lookups
+    r = c.put("/api/authors/pseudonyms", json={"name": "Stephen King", "pseudonyms": "Richard Bachman, , Stephen King"},
+              headers=AUTH).json
+    assert [p["name"] for p in r["pseudonyms"]] == ["Richard Bachman"]
+    assert pseudonyms.lookup("Stephen King", force=True) == ["Richard Bachman"]
+    # missing books include the ones published under the pen name
+    cat = {"Stephen King": [{"title": "Lśnienie", "authors": ["Stephen King"], "url": "https://lubimyczytac.pl/ksiazka/1/x",
+                             "cover_url": None, "series": None, "index": None, "omnibus": False}],
+           "Richard Bachman": [{"title": "Wielki Marsz", "authors": ["Richard Bachman"], "url": "https://lubimyczytac.pl/ksiazka/2/x",
+                                "cover_url": None, "series": None, "index": None, "omnibus": False},
+                               {"title": "Uciekinier", "authors": ["Richard Bachman"], "url": "https://lubimyczytac.pl/ksiazka/3/x",
+                                "cover_url": None, "series": None, "index": None, "omnibus": False}]}
+    monkeypatch.setattr(author_books, "books", lambda n, refresh=False: cat.get(n, []))
+    m = c.get("/api/authors/missing?name=Stephen King", headers=AUTH).json
+    assert [(x["title"], x.get("pseudonym")) for x in m["missing"]] == [("Uciekinier", "Richard Bachman")]
+    # back to automatic
+    r = c.put("/api/authors/pseudonyms", json={"name": "Stephen King", "auto": True}, headers=AUTH).json
+    assert not r["pseudonyms_manual"] and len(r["pseudonyms"]) == 3
+    library.delete_book(k); library.delete_book(b)

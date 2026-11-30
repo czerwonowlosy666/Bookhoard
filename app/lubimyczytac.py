@@ -429,6 +429,8 @@ def score(candidate: dict, title: str, authors: list[str], index: float | None =
         s = 0.6 * t + 0.4 * a
         if a < 0.5:
             s = min(s, 0.6)  # somebody else's book – never good enough to apply automatically
+        if t < 0.65:
+            s = min(s, 0.6)  # same author, but another book
         return s
     return t * 0.7  # no author to compare: only a suggestion, never applied automatically
 
@@ -449,7 +451,7 @@ def _gather(queries: list[tuple[str, str]], title: str, authors: list[str], inde
             continue
         done.add((kind, q))
         try:
-            found = suggest(q) if kind == "suggest" else search_html(q)
+            found = suggest(q) if kind == "suggest" else author_catalogue(q) if kind == "author" else search_html(q)
         except Exception as e:
             log.info("lubimyczytac %s search for %r failed: %s", kind, q, e)
             continue
@@ -464,27 +466,75 @@ def _gather(queries: list[tuple[str, str]], title: str, authors: list[str], inde
     return sorted(uniq.values(), key=lambda c: c["score"], reverse=True)
 
 
-def best_match(title: str, authors: list[str], isbn: str | None = None, index: float | None = None) -> dict | None:
-    """Best search candidate, scored by title + author similarity.
+def _surname(name: str) -> str:
+    if "," in name:  # "King, Stephen"
+        return _clean(name.split(",")[0])
+    parts = _clean(name).split()
+    return parts[-1] if parts else ""
 
-    The site's autocomplete with the bare title finds the right book far more often than the
-    full search with "title author" (which prefers books *about* the author), so that goes first.
+
+def _surnames(name: str) -> list[str]:
+    """Likely surname(s): "Stephen King" → King; "King Stephen" (as some files have it) can't be told
+    apart, so both words are tried there – the last one first."""
+    if "," in name:
+        return [_surname(name)]
+    parts = [p for p in _clean(name).split() if len(p.strip(".")) > 2]
+    if not parts:
+        return []
+    return [parts[-1]] if len(parts) == 1 else [parts[-1], parts[0]]
+
+
+def author_catalogue(name: str) -> list[dict]:
+    """Every book lubimyczytac lists for an author (all search pages), cached for a week.
+    Finds books whose title alone is too common for the search ("Misery", "Podpalaczka")."""
+    from . import author_books
+    out = []
+    for b in author_books.books(name) or []:
+        m = re.search(r"/ksiazka/(\d+)", b.get("url") or "")
+        if m:
+            out.append({"id": m.group(1), "title": b["title"], "authors": b.get("authors") or [], "url": b["url"],
+                        "cover_url": b.get("cover_url"), "series": None, "rating": b.get("rating")})
+    return out
+
+
+EXACT = 0.97  # same title and same author
+
+
+def best_match(title: str, authors: list[str], isbn: str | None = None, index: float | None = None) -> dict | None:
+    """Best lubimyczytac candidate for a book: title AND author must agree.
+
+    Searches go from cheap to thorough and stop as soon as the same title by the same author turns up:
+      1. the site's autocomplete with the bare title (best for distinctive titles),
+      2. autocomplete with "title surname" (common-word titles: "Misery King"),
+      3. the author's whole catalogue on lubimyczytac (cached; finds the rest),
+      4. the full search with the title, then with "title author".
     An ISBN only adds candidates – it is never trusted on its own.
     """
     st = _search_title(title)
     authors = _known_authors(authors)
-    queries = [("suggest", st)]
-    if isbn:
-        queries.append(("html", re.sub(r"[^0-9Xx]", "", isbn)))
-    ranked = _gather(queries, title, authors, index)
-    if not ranked or ranked[0]["score"] < 0.97:  # not an exact title + author yet: look further
-        more = [("html", st)]
-        if authors:
-            surname = _name_tokens(authors[0])[-1:] or [""]
-            more += [("suggest", f"{st} {surname[0]}"), ("html", f"{st} {authors[0]}")]
-        ranked = _merge(ranked, _gather(more, title, authors, index))
-    if isbn and ranked:
-        digits = re.sub(r"[^0-9X]", "", isbn.upper())
+    steps: list[list[tuple[str, str]]] = [[("suggest", st)]]
+    if authors:
+        steps.append([("suggest", f"{st} {x}") for x in _surnames(authors[0])])
+        steps.append([("author", authors[0])])
+    steps.append([("html", st)] + ([("html", f"{st} {authors[0]}")] if authors else []))
+    ranked: list[dict] = []
+    digits = re.sub(r"[^0-9X]", "", (isbn or "").upper())
+    if len(digits) in (10, 13) and authors:
+        # the same ISBN *and* the same author: the right book even when our title is in another
+        # language ("The Shining" for "Lśnienie") – verify() checks the ISBN on the book page again
+        try:
+            for c in search_html(digits, limit=5):
+                if author_score(authors, c.get("authors") or []) >= 0.9:
+                    c["score"] = max(round(score(c, title, authors, index), 3), 0.9)
+                    c["by_isbn"] = True
+                    ranked.append(c)
+        except Exception as e:
+            log.info("lubimyczytac ISBN search failed: %s", e)
+    for queries in steps:
+        ranked = _merge(ranked, _gather(queries, title, authors, index))
+        if ranked and ranked[0]["score"] >= EXACT:
+            break
+    if digits and ranked:
         for c in ranked:  # same ISBN *and* a plausible title/author: a small nudge
             if c.get("isbn") and c["isbn"] == digits and c["score"] >= 0.6:
                 c["score"] = round(min(1.0, c["score"] + 0.1), 3)
@@ -509,7 +559,10 @@ def verify(details: dict, title: str, authors: list[str], isbn: str | None = Non
         if float(details["series_index"]) != float(index) and _sim(_search_title(title), details["title"]) < 1:
             s *= 0.8  # the book page says it's another volume
     if isbn and details.get("isbn") and re.sub(r"[^0-9X]", "", isbn.upper()) == details["isbn"].upper():
-        s = min(1.0, s + 0.15)  # a matching ISBN helps, but can't rescue a wrong title/author
+        if author_score(_known_authors(authors), cand["authors"]) >= 0.9:
+            s = max(s, 0.9)  # same ISBN, same author: the title may just be in another language
+        else:
+            s = min(1.0, s + 0.15)  # a matching ISBN helps, but can't rescue a wrong author
     return round(s, 3)
 
 
@@ -532,10 +585,17 @@ def candidates(title: str, authors: list[str], query: str | None = None, index: 
         queries = [("suggest", query), ("html", query)]
     else:
         st = _search_title(title)
-        queries = [("suggest", st), ("html", st)]
-        if _known_authors(authors):
-            queries.append(("html", f"{st} {_known_authors(authors)[0]}"))
-    return _gather(queries, title, authors, index)[:20]
+        queries = [("suggest", st)]
+        known = _known_authors(authors)
+        if known:
+            queries += [("suggest", f"{st} {x}") for x in _surnames(known[0])] + [("author", known[0])]
+        queries.append(("html", st))
+    found = _gather(queries, title, authors, index)
+    if query:
+        return found[:20]
+    # the author's catalogue adds many of their other books: keep the ones that resemble ours
+    close = [c for c in found if c["score"] >= 0.45]
+    return (close or found)[:20]
 
 
 # ------------------------------------------------------------------ book page

@@ -188,6 +188,10 @@ def _migrate(c: sqlite3.Connection) -> None:
             c.execute(f"ALTER TABLE authors ADD COLUMN {col} TEXT")
     if "photo_checked" not in acols:
         c.execute("ALTER TABLE authors ADD COLUMN photo_checked REAL")
+    if "pseudonyms" not in acols:  # JSON list of names the author also published as
+        c.execute("ALTER TABLE authors ADD COLUMN pseudonyms TEXT")
+        c.execute("ALTER TABLE authors ADD COLUMN pseudonyms_manual INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE authors ADD COLUMN pseudonyms_checked REAL")
     # every book's file also lives in book_files (books.file_path = the primary file)
     c.execute("INSERT INTO book_files (book_id, file_path, format, size, md5, added_at) "
               "SELECT id, file_path, format, size, md5, added_at FROM books "

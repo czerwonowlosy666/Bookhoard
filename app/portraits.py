@@ -111,7 +111,8 @@ def wikidata(name: str) -> dict | None:
         site = "plwiki" if "plwiki" in links else "enwiki" if "enwiki" in links else None
         cand = {"qid": qid, "image": (_claims(e, "P18") or [None])[0],
                 "title": links[site]["title"] if site else None, "lang": site[:2] if site else None,
-                "page": f"https://www.wikidata.org/wiki/{qid}"}
+                "page": f"https://www.wikidata.org/wiki/{qid}",
+                "pseudonyms": [x for x in _claims(e, "P742") if isinstance(x, str)]}
         if best is None or (cand["image"] and not best["image"]):
             best = cand
         if best["image"]:

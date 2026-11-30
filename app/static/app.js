@@ -383,12 +383,13 @@ async function fillHomeRows() {
   });
 }
 function missingCardHTML(v, author) {
+  if (v.pseudonym) author = v.pseudonym;  // search for it under the name it was published as
   const href = link("discover", state.stats.shelfmark ? { title: v.title, ...(author ? { author } : {}) } : { q: [v.title, author].filter(Boolean).join(" ") });
   const seriesNote = v.series ? `${v.series}${v.index != null ? " #" + fmtIdx(v.index) : ""}` : "";
   return `<a class="card missing" href="${href}" target="_blank" rel="noopener" title="${esc(state.stats.shelfmark ? t("Search for it in Shelfmark") : t("Search for it in Discover"))}">
     ${v.index != null ? `<span class="pill series">#${esc(fmtIdx(v.index))}</span>` : ""}
     <div class="cover">${v.cover_url ? `<img loading="lazy" src="${esc(v.cover_url)}" referrerpolicy="no-referrer" alt="" onload="this.classList.add('loaded')">` : ""}<span class="find">🔎 ${t("Find")}</span></div>
-    <div class="card-title">${esc(v.title)}</div><div class="card-author">${esc(seriesNote || authorsText(v.authors, ""))}</div></a>`;
+    <div class="card-title">${esc(v.title)}</div><div class="card-author">${esc(v.pseudonym ? t("as {0}", v.pseudonym) : seriesNote || authorsText(v.authors, ""))}</div></a>`;
 }
 async function renderAuthorMissing(name, refresh = false) {
   const host = $("#author-missing");
@@ -686,6 +687,35 @@ function shortBio(bio, max = 190) {
   if (s.length > max) s = s.slice(0, max).replace(/[\s,;:–-]+\S*$/, "") + "…";
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
+function penNamesHTML(a) {
+  const pens = a.pseudonyms || [], real = a.real_names || [];
+  const links = (names) => names.map((n) => `<a href="${authorLink(n)}">${esc(n)}</a>`).join(", ");
+  const parts = [];
+  if (real.length) parts.push(`${t("Pen name of")} ${links(real)}`);
+  if (pens.length) parts.push(`${t("Pen names")}: ${links(pens.map((p) => p.name))}`);
+  return `<div class="pen-names">${parts.join(" · ")} <a href="#" id="pen-edit" class="pen-edit" title="${esc(t("Edit pen names"))}">${pens.length ? "✎" : "+ " + t("pen name")}</a></div>`;
+}
+function penNamesDialog(name, a) {
+  const dlg = $("#modal"), body = $("#modal-body");
+  body.onsubmit = (e) => e.preventDefault(); body.onkeydown = null; body.dataset.view = "pen-names";
+  const current = (a.pseudonyms || []).map((p) => p.name).join(", ");
+  body.innerHTML = `<h2>${t("Pen names")}: ${esc(name)}</h2>
+    <p class="hint">${t("Names this author also published under, separated by commas. Their books appear on this page too; nothing is renamed.")}</p>
+    <label class="field"><input type="text" id="pen-input" value="${esc(current)}" placeholder="Richard Bachman, John Swithen"></label>
+    <p class="hint">${a.pseudonyms_manual ? t("Set by hand – automatic lookups won't change it.") : t("Found automatically (Wikidata and the author's bio).")}</p>
+    <div class="modal-actions">${a.pseudonyms_manual ? `<button type="button" class="btn" data-auto>${t("Find automatically")}</button>` : ""}
+      <button type="button" class="btn" data-x>${t("Cancel")}</button><button type="button" class="btn primary" data-save>${t("Save")}</button></div>`;
+  attachSuggest($("#pen-input", body), "authors", ",");
+  const send = async (payload) => {
+    try { await api("/api/authors/pseudonyms", { method: "PUT", json: { name, ...payload } }); dlg.close(); renderAuthor(name); }
+    catch (e) { toast(e.message, true); }
+  };
+  $("[data-x]", body).onclick = () => dlg.close();
+  $("[data-save]", body).onclick = () => send({ pseudonyms: $("#pen-input", body).value.split(",").map((x) => x.trim()).filter(Boolean) });
+  $("[data-auto]", body)?.addEventListener("click", () => send({ auto: true }));
+  if (!dlg.open) dlg.showModal();
+  $("#pen-input", body).focus();
+}
 async function renderAuthor(name) {
   markActiveNav();
   const view = $("#view");
@@ -711,6 +741,7 @@ async function renderAuthor(name) {
       <div class="hero-inner"><div class="portrait-col"><div class="big-portrait" id="author-photo" title="${esc(t("Change photo") + (creditText ? " · " + creditText : ""))}">${portrait}<span class="photo-edit">✎</span></div>${credit}</div><div>
         <div class="kicker">Author</div><h1>${esc(an(name))}</h1>
         <div class="sub">${dates ? esc(dates) + " · " : ""}${t(plural(a.total, "book") + " in your library")}${Object.keys(groups).length ? " · " + plural(Object.keys(groups).length, "series").replace("seriess", "series") : ""}</div>
+        ${penNamesHTML(a)}
         ${a.bio && a.bio.length > short.length + 40 ? `<div class="author-bio ${a.bio.length > 360 ? "clamped" : ""}" id="author-bio">${esc(a.bio)}${bioCredit}</div>` : ""}
         <div class="hero-actions">
           ${a.bio && a.bio.length > 360 ? `<button class="btn" id="bio-more">Read more</button>` : ""}
@@ -722,10 +753,12 @@ async function renderAuthor(name) {
       </div></div></div>
     ${Object.entries(groups).sort(([x], [y]) => x.localeCompare(y, "pl")).map(([s, books]) => rowSection(s, books, { idx: true, seeAll: link("library", { series: s }) })).join("")}
     ${standalone.length ? `<div class="row-head"><h2>${Object.keys(groups).length ? "Other books" : "Books"}</h2></div><div class="grid">${standalone.map((b) => cardHTML(b)).join("")}</div>` : ""}
+    ${(a.pseudonyms || []).filter((p) => p.books.length).map((p) => rowSection(t("As {0}", p.name), p.books, { seeAll: link("library", { author: p.name }) })).join("")}
     ${state.stats.show_missing_author_books ? `<section class="missing-vols" id="author-missing"></section>` : ""}`;
   if (state.stats.show_missing_author_books) renderAuthorMissing(name);
   $("#bio-more")?.addEventListener("click", (e) => { $("#author-bio").classList.remove("clamped"); e.target.remove(); });
   $("#author-photo").onclick = () => authorPhotoDialog(name, a);
+  $("#pen-edit")?.addEventListener("click", (e) => { e.preventDefault(); penNamesDialog(name, a); });
   $("#author-refresh").onclick = async (e) => {
     e.target.innerHTML = `<span class="spinner"></span>`;
     await api("/api/authors/refresh", { method: "POST", json: { name } });

@@ -238,6 +238,11 @@ window.I18N_PL = {
   "Polish books only": "Tylko polskie książki",
   "Missing books leave out English and other foreign-language editions listed on lubimyczytac.": "Brakujące książki pomijają wydania angielskie i inne obcojęzyczne z lubimyczytac.",
   "Bookhoard was updated – click to reload": "Bookhoard został zaktualizowany – kliknij, aby przeładować",
+  "Pen name of": "Pseudonim autora", "Pen names": "Pseudonimy", "pen name": "pseudonim", "Edit pen names": "Edytuj pseudonimy",
+  "As {0}": "Jako {0}", "as {0}": "jako {0}", "Find automatically": "Znajdź automatycznie",
+  "Names this author also published under, separated by commas. Their books appear on this page too; nothing is renamed.": "Nazwiska, pod którymi autor też publikował, oddzielone przecinkami. Ich książki pojawią się też na tej stronie; nic nie jest przemianowywane.",
+  "Set by hand – automatic lookups won't change it.": "Ustawione ręcznie – automatyczne wyszukiwanie tego nie zmieni.",
+  "Found automatically (Wikidata and the author's bio).": "Znalezione automatycznie (Wikidata i biografia autora).",
   "Proposed fixes": "Proponowane poprawki", "Review & repair": "Przejrzyj i napraw", "✓ Every book matches its files.": "✓ Każda książka zgadza się ze swoimi plikami.",
   "After repairing, use ✦ / “Match with lubimyczytac” to fill in details again — matches are now double-checked against the title and author.": "Po naprawie użyj ✦ / „Dopasuj z lubimyczytac”, aby ponownie uzupełnić dane — dopasowania są teraz sprawdzane z tytułem i autorem.",
 

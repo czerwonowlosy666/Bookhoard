@@ -115,12 +115,18 @@ def books(name: str, refresh: bool = False) -> list[dict] | None:
 def missing(name: str, refresh: bool = False) -> dict:
     if not config.SHOW_MISSING_AUTHOR_BOOKS:
         return {"enabled": False}
+    from . import pseudonyms
+    pens = [db.display_name(p) for p in pseudonyms.of(name)]
     found = books(name, refresh)
+    for pen in pens:  # books published under a pen name count as this author's too
+        extra = books(pen, refresh)
+        if extra:
+            found = (found or []) + [{**b, "pseudonym": pen} for b in extra]
     if not found:
         return {"enabled": True, "available": False,
                 "reason": "lubimyczytac didn't answer – try again later." if found is None
                 else "lubimyczytac lists no books by this author."}
-    mine = db.search_books(author=name, limit=2000)[0]
+    mine = [b for n in [name] + pens for b in db.search_books(author=n, limit=2000)[0]]
     titles = {_fold(b["title"]) for b in mine}
     in_series = {(_fold(b["series"]), float(b["series_index"])) for b in mine if b.get("series") and b.get("series_index") is not None}
     seen, out, skipped = set(), [], 0

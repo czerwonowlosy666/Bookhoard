@@ -10,7 +10,7 @@ from pathlib import Path
 from flask import Blueprint, Flask, Response, abort, jsonify, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
-from . import annas, author_books, authors, backup, covers, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
+from . import annas, author_books, authors, backup, covers, pseudonyms, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
 from .config import config
 
 log = logging.getLogger("bookhoard")
@@ -564,10 +564,48 @@ def author_profile():
     a = authors.ensure(name)
     if request.args.get("fetch") == "1" and (a["status"] == "none" or (not a.get("photo") and not a.get("photo_checked"))):
         a = authors.refresh(name, lc=a["status"] == "none")
+    elif request.args.get("fetch") == "1" and not a.get("pseudonyms_checked") and not a.get("pseudonyms_manual"):
+        try:
+            pseudonyms.lookup(name)
+        except Exception as e:
+            log.info("pseudonym lookup failed for %s: %s", name, e)
+        a = authors.get(name)
     books, total = db.search_books(author=name, sort="series", limit=500)
     for x in books:
         x.pop("description", None)
-    return jsonify({**a, "books": books, "total": total, "sort": db.author_sort_name(name)})
+    return jsonify({**a, "books": books, "total": total, "sort": db.author_sort_name(name),
+                    **_pen_names(name, {b["id"] for b in books})})
+
+
+def _pen_names(name: str, shown: set[int]) -> dict:
+    """The author's pen names with the books published under them (also shown on this page), and
+    – for a pen name – the real author(s)."""
+    pens = []
+    for p in pseudonyms.of(name):
+        pen = db.display_name(p)
+        pbooks = [b for b in db.search_books(author=pen, sort="series", limit=500)[0] if b["id"] not in shown]
+        for x in pbooks:
+            x.pop("description", None)
+        pens.append({"name": pen, "books": pbooks})
+    return {"pseudonyms": pens, "real_names": pseudonyms.real_authors(name),
+            "pseudonyms_manual": bool((authors.get(name) or {}).get("pseudonyms_manual"))}
+
+
+@api.put("/api/authors/pseudonyms")
+def author_pseudonyms():
+    d = request.get_json(force=True) or {}
+    name = db.display_name(d.get("name", ""))
+    if not name:
+        abort(400)
+    if d.get("auto"):  # back to the automatic list
+        db.execute("UPDATE authors SET pseudonyms_manual = 0, pseudonyms_checked = NULL WHERE name = ?", (name,))
+        pseudonyms.lookup(name)
+    else:
+        names = d.get("pseudonyms") or []
+        if isinstance(names, str):
+            names = names.split(",")
+        pseudonyms.set_manual(name, [str(x) for x in names][:30])
+    return jsonify(_pen_names(name, set()))
 
 
 @api.post("/api/authors/refresh")

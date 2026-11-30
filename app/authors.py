@@ -89,6 +89,11 @@ def refresh(name: str, lc: bool = True) -> dict:
     db.execute("UPDATE authors SET lc_url = ?, photo = ?, photo_source = ?, photo_page = ?, bio = ?, bio_source = ?, "
                "born = ?, died = ?, status = ?, fetched_at = ?, photo_checked = ? WHERE id = ?",
                (url, photo, src, page, bio or None, bio_src, born, died, status, time.time(), time.time(), a["id"]))
+    from . import pseudonyms
+    try:
+        pseudonyms.lookup(name, force=True)  # the bio may have changed; a hand-made list is kept
+    except Exception as e:
+        log.info("pseudonym lookup failed for %s: %s", name, e)
     return get(name)
 
 
@@ -120,17 +125,18 @@ def listing() -> list[dict]:
     return sorted(out, key=lambda x: db.pl_key(x["sort"]))
 
 
-def _todo() -> list[tuple[str, bool]]:
-    """Authors to look up: never looked up (lubimyczytac + open sources), or looked up before the
-    open sources existed and still without a photo (open sources only)."""
+def _todo() -> list[tuple[str, str]]:
+    """Authors to look up: never looked up ("lc": lubimyczytac + open sources), looked up before the
+    open sources existed and still without a photo ("open"), or without a pen-name check ("pseud")."""
     out = []
     for a in listing():
+        row = get(a["name"]) or {}
         if a["status"] == "none":
-            out.append((a["name"], True))
-        elif not a["photo"]:
-            row = get(a["name"]) or {}
-            if not row.get("photo_checked"):
-                out.append((a["name"], False))
+            out.append((a["name"], "lc"))
+        elif not a["photo"] and not row.get("photo_checked"):
+            out.append((a["name"], "open"))
+        elif not row.get("pseudonyms_checked") and not row.get("pseudonyms_manual"):
+            out.append((a["name"], "pseud"))
     return out
 
 
@@ -144,8 +150,12 @@ def fetch_all_missing() -> dict:
 
     def run():
         try:
-            for n, lc in todo:
-                refresh(n, lc=lc)
+            for n, mode in todo:
+                if mode == "pseud":
+                    from . import pseudonyms
+                    pseudonyms.lookup(n)
+                else:
+                    refresh(n, lc=mode == "lc")
                 with _job_lock:
                     _job["done"] += 1
                 time.sleep(config.LC_REQUEST_DELAY)

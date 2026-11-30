@@ -713,6 +713,10 @@ body.reading .view { padding: 0; animation: none; }
   background: rgba(0,0,0,.55); color: #fff; font-size: 14px; opacity: 0; transition: opacity .15s; }
 .big-portrait:hover .photo-edit { opacity: 1; }
 .photo-credit { font-size: 11.5px; color: rgba(255,255,255,.75); }
+.pen-names { font-size: 14px; margin-top: 8px; opacity: .92; }
+.pen-names a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.pen-names a.pen-edit { text-decoration: none; opacity: .7; font-size: 13px; margin-left: 4px; }
+.pen-names a.pen-edit:hover { opacity: 1; }
 .short-bio { width: 220px; font-size: 13px; line-height: 1.45; text-align: center; color: rgba(255,255,255,.88); margin-top: 4px; }
 @media (max-width: 700px) { .short-bio { width: auto; max-width: 280px; } }
 .photo-credit a { color: inherit; text-decoration: underline; }
@@ -730,3 +734,4 @@ body.reading .view { padding: 0; animation: none; }
 .card.missing:hover .find, .card.missing:focus-visible .find { opacity: 1; }
 .card.missing .card-title, .card.missing .card-author { opacity: .75; }
 .have-of { color: var(--accent); font-weight: 600; }
+.grid + .section { margin-top: 28px; }
