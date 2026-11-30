@@ -155,7 +155,7 @@ window.I18N_PL = {
   "Find photos for {0} authors now": "Znajdź teraz zdjęcia autorów: {0}", "Photo updated": "Zmieniono zdjęcie",
   "Find author photos automatically": "Automatycznie szukaj zdjęć autorów",
   "In the background, look up a portrait and bio for every author: lubimyczytac first, then Wikidata/Wikimedia Commons and Open Library.": "W tle szukaj zdjęcia i biogramu każdego autora: najpierw lubimyczytac, potem Wikidata/Wikimedia Commons i Open Library.", "Match": "Dopasuj",
-  "Replace the title, authors and tags with the ones from this edition": "Podmień tytuł, autorów i tagi na te z tego wydania",
+  "Replace the title, authors, series and tags with the ones from this edition": "Podmień tytuł, autorów, cykl i tagi na te z tego wydania",
   "Nothing to take from this edition": "To wydanie nie ma czego przejąć", "Matched: {0} — {1} · tags: {2}": "Dopasowano: {0} — {1} · tagi: {2}", "Kind": "Rodzaj", "Most relevant": "Najtrafniejsze", "Most downloaded": "Najczęściej pobierane",
   "Newest (publication)": "Najnowsze (wydanie)", "Oldest (publication)": "Najstarsze (wydanie)", "Largest file": "Największy plik",
   "Smallest file": "Najmniejszy plik", "Newest added to the archive": "Ostatnio dodane do archiwum", "Any kind": "Dowolny rodzaj",

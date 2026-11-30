@@ -1742,3 +1742,19 @@ def test_pen_names(monkeypatch):
     r = c.put("/api/authors/pseudonyms", json={"name": "Stephen King", "auto": True}, headers=AUTH).json
     assert not r["pseudonyms_manual"] and len(r["pseudonyms"]) == 3
     library.delete_book(k); library.delete_book(b)
+
+
+def test_lc_apply_takes_series_with_volume():
+    """"Match" and the preview's Series checkbox must bring the cycle *and* its volume number."""
+    c = client()
+    bid = library.import_file(make_epub(TMP / "ser" / "poczatek.epub", "Początek", "Dan Brown"), move=True)
+    db.update_book(bid, {"series": "Stara seria", "series_index": 9})
+    meta = {"title": "Początek", "authors": ["Dan Brown"], "series": "Robert Langdon", "series_index": 5.0,
+            "tags": ["thriller"], "lc_url": "https://lubimyczytac.pl/ksiazka/5174663/poczatek"}
+    b = c.post(f"/api/books/{bid}/lc/apply", json={"url": meta["lc_url"], "meta": meta,
+               "fields": ["title", "authors", "series", "tags"]}, headers=AUTH).json
+    assert (b["series"], b["series_index"]) == ("Robert Langdon", 5.0)
+    b = c.post(f"/api/books/{bid}/lc/apply", json={"url": meta["lc_url"], "meta": {**meta, "series": "Inny cykl", "series_index": None},
+               "fields": ["series"]}, headers=AUTH).json
+    assert (b["series"], b["series_index"]) == ("Inny cykl", None)
+    library.delete_book(bid)

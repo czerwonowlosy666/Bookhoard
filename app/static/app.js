@@ -1352,7 +1352,7 @@ async function matchBook(b, query) {
     <div class="match" data-i="${i}">${c.cover_url ? `<img src="${esc(c.cover_url)}" alt="" referrerpolicy="no-referrer">` : `<div class="ph"></div>`}
       <div><div style="font-weight:600">${esc(c.title)}</div><div style="color:var(--muted);font-size:13px">${esc(c.authors.join(", "))}${c.series ? " · " + esc(c.series) : ""}${c.rating ? " · ★ " + c.rating : ""}</div></div>
       <span class="match-acts"><span class="score ${c.score >= 0.8 ? "hi" : ""}">${Math.round(c.score * 100)}%</span>
-        <button type="button" class="btn small primary" data-quick="basic" data-i="${i}" title="${esc(t("Replace the title, authors and tags with the ones from this edition"))}">✓ ${t("Match")}</button></span></div>`).join("")}</div><div id="lc-preview"></div>`;
+        <button type="button" class="btn small primary" data-quick="basic" data-i="${i}" title="${esc(t("Replace the title, authors, series and tags with the ones from this edition"))}">✓ ${t("Match")}</button></span></div>`).join("")}</div><div id="lc-preview"></div>`;
   $$("[data-quick]", box).forEach((btn) => btn.onclick = (e) => { e.stopPropagation(); quickMatch(b, list[Number(btn.dataset.i)], btn.dataset.quick, btn); });
   $$(".match", box).forEach((m) => m.onclick = () => {
     $$(".match", box).forEach((x) => x.classList.remove("active"));
@@ -1360,18 +1360,19 @@ async function matchBook(b, query) {
     previewMatch(b, list[Number(m.dataset.i)]);
   });
 }
-/* one click: take the title, authors and tags of a lubimyczytac edition (no field-by-field preview) */
+/* one click: take the title, authors, series and tags of a lubimyczytac edition (no field-by-field preview) */
 async function quickMatch(b, cand, mode, btn) {
   const label = btn.innerHTML;
   btn.innerHTML = `<span class="spinner"></span>`; btn.disabled = true;
   try {
     const m = await api("/api/lc/book?" + new URLSearchParams({ url: cand.url }));
-    const fields = ["title", "authors"].filter((k) => Array.isArray(m[k]) ? m[k].length : m[k]);
+    const fields = ["title", "authors", "series"].filter((k) => Array.isArray(m[k]) ? m[k].length : m[k]);
     fields.push("tags"); // tags are always replaced – old ones go even if this edition has none
     if (!m.title && !(m.authors || []).length && !(m.tags || []).length) { toast(t("Nothing to take from this edition"), true); btn.innerHTML = label; btn.disabled = false; return; }
     const nb = await api(`/api/books/${b.id}/lc/apply`, { method: "POST", json: { url: cand.url, meta: m, fields } });
     renderBook(nb); refreshCard(nb); loadSidebar();
-    toast(t("Matched: {0} — {1} · tags: {2}", nb.title, authorsText(nb.authors, "—"), (nb.tags || []).join(", ") || "—"));
+    toast(t("Matched: {0} — {1} · tags: {2}", nb.title, authorsText(nb.authors, "—"), (nb.tags || []).join(", ") || "—")
+      + (nb.series ? ` · ${seriesLabel(nb)}` : ""));
   } catch (e) { toast(e.message, true); btn.innerHTML = label; btn.disabled = false; }
 }
 async function previewMatch(b, cand) {

@@ -437,8 +437,11 @@ def apply_metadata(book_id: int, meta: dict, status: str = "manual",
     allowed = ["title", "authors", "series", "series_index", "description", "publisher",
                "published", "language", "isbn", "tags", "rating", "pages", "translator", "lc_url"]
     if fields:
+        fields = list(fields) + (["series_index"] if "series" in fields else [])  # series = name + volume
         allowed = [f for f in allowed if f in fields or f == "lc_url"]
     update = {k: meta[k] for k in allowed if k in meta and meta[k] not in (None, "", [])}
+    if "series" in update and meta.get("series_index") is None:
+        update["series_index"] = None  # another cycle: the old volume number doesn't belong to it
     if "tags" in allowed and "tags" in meta:
         # a match replaces ALL tags – none of the old ones are kept, even if the new edition has none
         update["tags"] = list(meta.get("tags") or [])
