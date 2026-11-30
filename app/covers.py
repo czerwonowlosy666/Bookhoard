@@ -1,8 +1,9 @@
 """Cover candidates from several sources, so a book can get a sharp cover.
 
-lubimyczytac only serves covers up to 352×500 px, which looks soft on an e-reader. Google Books
-and Open Library often have the same edition (matched by ISBN) in much higher resolution.
-All three are queried; the cover dialog shows each image's real size so you can pick the best.
+lubimyczytac only serves covers up to 352×500 px, which looks soft on an e-reader. Biblioteka
+Narodowa's e-ISBN service often has the publisher's original file (by ISBN), and Google Books and
+Open Library sometimes have the same edition in higher resolution. The cover dialog shows each
+image's real size so you can pick the best.
 """
 from __future__ import annotations
 
@@ -97,6 +98,89 @@ def open_library(b: dict, query: str | None = None, limit: int = 4) -> list[dict
     return out[:limit + 1]
 
 
+# ------------------------------------------------------------------ e-ISBN (Biblioteka Narodowa)
+
+EISBN_API = "https://e-isbn.pl/IsbnWeb/api.xml"
+
+
+def isbn13(isbn: str) -> str | None:
+    d = re.sub(r"[^0-9Xx]", "", isbn or "").upper()
+    if len(d) == 13 and d.isdigit():
+        return d
+    if len(d) == 10:
+        core = "978" + d[:9]
+        check = (10 - sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(core)) % 10) % 10
+        return core + str(check)
+    return None
+
+
+def parse_eisbn(xml: bytes | str) -> list[dict]:
+    """Front covers in an e-ISBN ONIX 3.0 record (publishers attach them, often via eLibri, in
+    full size). ResourceContentType 01 = front cover."""
+    from lxml import etree
+    try:
+        root = etree.fromstring(xml.encode() if isinstance(xml, str) else xml)
+    except etree.XMLSyntaxError:
+        return []
+
+    def kids(el, name):
+        return [c for c in el if isinstance(c.tag, str) and etree.QName(c).localname == name]
+
+    def text(el, name):
+        found = kids(el, name)
+        return (found[0].text or "").strip() if found else ""
+
+    out = []
+    for product in root.iter():
+        if not isinstance(product.tag, str) or etree.QName(product).localname != "Product":
+            continue
+        title = ""
+        for td in product.iter():
+            if isinstance(td.tag, str) and etree.QName(td).localname == "TitleText" and td.text:
+                title = td.text.strip()
+                break
+        authors = [(el.text or "").strip() for el in product.iter() if isinstance(el.tag, str)
+                   and etree.QName(el).localname in ("PersonName", "PersonNameInverted") and el.text]
+        year = ""
+        for el in product.iter():
+            if isinstance(el.tag, str) and etree.QName(el).localname == "Date" and el.text:
+                year = el.text.strip()[:4]
+                break
+        for res in product.iter():
+            if not isinstance(res.tag, str) or etree.QName(res).localname != "SupportingResource":
+                continue
+            if text(res, "ResourceContentType") not in ("01", ""):
+                continue
+            for ver in kids(res, "ResourceVersion"):
+                link = text(ver, "ResourceLink")
+                if link.lower().startswith(("http://", "https://")):
+                    out.append({"source": "eisbn", "label": "e-ISBN (BN)", "cover_url": link.replace("http://", "https://", 1),
+                                "title": title, "authors": authors, "year": year})
+    # one link per image
+    seen, uniq = set(), []
+    for c in out:
+        if c["cover_url"] not in seen:
+            seen.add(c["cover_url"])
+            uniq.append(c)
+    return uniq
+
+
+def eisbn(isbns: list[str]) -> list[dict]:
+    """Covers the publishers gave Biblioteka Narodowa's e-ISBN service, for these ISBNs."""
+    out, done = [], set()
+    for raw in isbns:
+        i = isbn13(raw)
+        if not i or i in done:
+            continue
+        done.add(i)
+        try:
+            r = http.get(f"{EISBN_API}?isbn={i}", timeout=15, headers={"Accept": "application/xml"})
+            out += parse_eisbn(r.content)
+        except Exception as e:
+            log.info("e-ISBN lookup for %s failed: %s", i, e)
+    return out
+
+
 # ------------------------------------------------------------------ sizes & choosing
 
 def image_size(data: bytes) -> tuple[int, int] | None:
@@ -113,7 +197,8 @@ def by_isbn(b: dict) -> list[str]:
     isbn = _isbn(b)
     if not isbn:
         return []
-    urls = [c["cover_url"] for c in google_books(b, limit=1)]
+    urls = [c["cover_url"] for c in eisbn([isbn])]  # the publisher's own file, usually the largest
+    urls += [c["cover_url"] for c in google_books(b, limit=1)]
     urls.append(f"{OL_COVER}/isbn/{isbn}-L.jpg?default=false")
     return urls
 

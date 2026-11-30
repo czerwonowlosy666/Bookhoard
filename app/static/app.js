@@ -307,7 +307,7 @@ function libraryHeader() {
   return `<div class="view-head"><div>
       ${crumb ? `<div class="sub" style="margin:0 0 4px">${crumb} · <a href="#/library" style="color:var(--accent);font-weight:600">clear</a></div>` : f.all ? `<div class="sub" style="margin:0 0 4px"><a href="#/library" style="color:var(--accent);font-weight:600">‹ Library</a></div>` : ""}
       <h1>${esc(title)}</h1><div class="sub" id="count-label"></div></div>
-      <div class="actions">${isHomeView() ? "" : sortSelectHTML()}${!crumb && state.stats.no_cover ? `<a class="btn" href="#/library?nocover=1">🖼 ${state.stats.no_cover} without a cover</a>` : ""}${f.author ? `<a class="btn" href="${authorLink(f.author)}">Author page</a>` : ""}${!crumb && unmatched ? `<button class="btn" id="match-all" title="Look up lubimyczytac.pl metadata for books never matched">✦ Match ${unmatched} with lubimyczytac</button>` : ""}</div></div>`;
+      <div class="actions">${isHomeView() ? "" : `<button class="btn" id="select-all">☑ ${t("Select all")}</button>` + sortSelectHTML()}${!crumb && state.stats.no_cover ? `<a class="btn" href="#/library?nocover=1">🖼 ${state.stats.no_cover} without a cover</a>` : ""}${f.author ? `<a class="btn" href="${authorLink(f.author)}">Author page</a>` : ""}${!crumb && unmatched ? `<button class="btn" id="match-all" title="Look up lubimyczytac.pl metadata for books never matched">✦ Match ${unmatched} with lubimyczytac</button>` : ""}</div></div>`;
 }
 function readingProgress() {
   const out = [];
@@ -480,6 +480,7 @@ async function renderLibrary(append = false) {
       `<div id="books" class="${state.view}">${'<div class="card skeleton"><div class="cover"></div></div>'.repeat(state.view === "grid" ? 12 : 0)}</div><div class="more" id="more"></div>`;
     $("#edit-shelf")?.addEventListener("click", () => editShelf(state.shelves.find((s) => s.id === f.shelf)));
     $("#match-all")?.addEventListener("click", matchAll);
+    $("#select-all")?.addEventListener("click", selectAll);
     wireSort();
   }
   markActiveNav();
@@ -550,11 +551,65 @@ function toggleSelect(id) {
   $$(`.card[data-book="${id}"]`).forEach((card) => { card.classList.toggle("selected", state.selected.has(id)); $(".select-box", card).textContent = state.selected.has(id) ? "✓" : ""; });
   updateBulk();
 }
-function clearSelection() { state.selected.clear(); $$(".card.selected").forEach((c) => { c.classList.remove("selected"); $(".select-box", c).textContent = ""; }); updateBulk(); }
+async function selectAll() {
+  const btn = $("#select-all");
+  if (state.selectedAll) return clearSelection();
+  const f = state.filters, params = new URLSearchParams({ q: state.q });
+  for (const k of ["tag", "author", "series", "shelf", "nocover"]) if (f[k]) params.set(k, f[k]);
+  btn.disabled = true;
+  try {
+    const { ids } = await api("/api/books/ids?" + params);
+    ids.forEach((id) => state.selected.add(id));
+    $$(".card[data-book]").forEach((card) => {
+      if (state.selected.has(Number(card.dataset.book))) { card.classList.add("selected"); const box = $(".select-box", card); if (box) box.textContent = "✓"; }
+    });
+    state.selectedAll = true;
+    updateBulk();
+  } catch (e) { toast(e.message, true); }
+  btn.disabled = false;
+}
+async function embedCoversDialog() {
+  const ids = [...state.selected];
+  const ok = await new Promise((resolve) => {
+    const dlg = $("#modal"), body = $("#modal-body");
+    body.onsubmit = (e) => e.preventDefault(); body.onkeydown = null; body.dataset.view = "embed-covers";
+    body.innerHTML = `<h2>${t("Save covers to files")}</h2>
+      <p>${esc(t("The covers shown in Bookhoard are written into the EPUB/KEPUB files of {0}.", t(plural(ids.length, "book"))))}</p>
+      <label class="check"><input type="checkbox" id="ec-force"> ${t("Also replace covers in files that are sharper than Bookhoard's")}</label>
+      <p class="hint">${t("Unticked, a file keeps its own cover when it has a noticeably higher resolution.")}</p>
+      <div class="modal-actions"><button type="button" class="btn" data-x>${t("Cancel")}</button><button type="button" class="btn primary" data-ok>${t("Save covers")}</button></div>`;
+    $("[data-x]", body).onclick = () => { dlg.close(); resolve(null); };
+    $("[data-ok]", body).onclick = () => { const force = $("#ec-force", body).checked; dlg.close(); resolve({ force }); };
+    dlg.showModal();
+  });
+  if (!ok) return;
+  try { await api("/api/books/covers/embed", { method: "POST", json: { book_ids: ids, force: ok.force } }); }
+  catch (e) { return toast(e.message, true); }
+  clearSelection();
+  const note = document.createElement("div");
+  note.className = "toast"; $("#toasts").append(note);
+  for (;;) {
+    let st;
+    try { st = await api("/api/books/covers/embed"); } catch (e) { break; }
+    note.textContent = t("Saving covers to files… {0}/{1}", st.done, st.total);
+    if (!st.running) {
+      note.remove();
+      toast(t("Covers saved in {0} books", st.written) + (st.kept ? " · " + t("{0} kept their sharper cover", st.kept) : "")
+        + (st.skipped ? " · " + t("{0} skipped (no cover or no EPUB)", st.skipped) : "") + (st.failed ? " · " + t("{0} failed", st.failed) : ""), !!st.failed);
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+function clearSelection() {
+  state.selectedAll = false; state.selected.clear(); $$(".card.selected").forEach((c) => { c.classList.remove("selected"); $(".select-box", c).textContent = ""; }); updateBulk(); }
 function updateBulk() {
   const n = state.selected.size;
   $("#bulkbar").hidden = n === 0;
   $("#bulk-count").textContent = `${n} selected`;
+  if (n === 0) state.selectedAll = false;
+  const sa = $("#select-all");
+  if (sa) sa.innerHTML = state.selectedAll ? `☐ ${t("Deselect all")}` : `☑ ${t("Select all")}`;
   $("#bulk-merge").hidden = n < 2;
   $$("#books, .row-scroll").forEach((el) => el.classList.toggle("selecting", n > 0));
 }
@@ -1200,8 +1255,9 @@ async function coverDialog(b) {
     $$(".cv-cand", grid).forEach((btn) => btn.onclick = async () => {
       const c = list[Number(btn.dataset.i)];
       btn.classList.add("busy");
-      const payload = c.source === "lubimyczytac" || !c.source ? { lc_url: c.url, url: c.cover_url, embed: embed() } : { url: c.cover_url, embed: embed() };
-      try { done(await api(`/api/books/${b.id}/cover`, { method: "POST", json: payload }), savedMsg(c.source === "google" ? "Cover from Google Books" : c.source === "openlibrary" ? "Cover from Open Library" : "Cover from lubimyczytac")); }
+      const payload = c.source === "lubimyczytac" || !c.source ? { lc_url: c.url, url: c.cover_url, embed: embed() }
+        : c.source === "shelfmark" ? { shelfmark_cover: c.cover_url, embed: embed() } : { url: c.cover_url, embed: embed() };
+      try { done(await api(`/api/books/${b.id}/cover`, { method: "POST", json: payload }), savedMsg(c.source === "google" ? "Cover from Google Books" : c.source === "openlibrary" ? "Cover from Open Library" : c.source === "shelfmark" ? "Cover from Anna's Archive" : c.source === "eisbn" ? "Cover from e-ISBN (Biblioteka Narodowa)" : "Cover from lubimyczytac")); }
       catch (e) { toast(e.message, true); btn.classList.remove("busy"); }
     });
   };
@@ -2341,6 +2397,7 @@ function init() {
     else tagSyncDialog(null);
   };
   $("#bulk-sync-tags").onclick = () => tagSyncDialog([...state.selected]);
+  $("#bulk-covers").onclick = embedCoversDialog;
   $("#menu-btn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("show"); };
   $("#scrim").onclick = closeSidebar;
   $("#view").addEventListener("click", (e) => {

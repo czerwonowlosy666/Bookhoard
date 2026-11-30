@@ -206,6 +206,62 @@ def list_books():
     return jsonify({"total": total, "books": books})
 
 
+@api.get("/api/books/ids")
+def list_book_ids():
+    """Ids of every book matching the same filters as /api/books ("Select all")."""
+    a = request.args
+    books, _ = db.search_books(
+        q=a.get("q", "").strip(), author=a.get("author") or None, series=a.get("series") or None,
+        tag=a.get("tag") or None, shelf=a.get("shelf", type=int), limit=1_000_000,
+        no_cover=a.get("nocover") == "1")
+    return jsonify({"ids": [b["id"] for b in books]})
+
+
+_embed_job = {"running": False, "done": 0, "total": 0, "written": 0, "kept": 0, "skipped": 0, "failed": 0}
+
+
+@api.get("/api/books/covers/embed")
+def embed_covers_status():
+    return jsonify(_embed_job)
+
+
+@api.post("/api/books/covers/embed")
+def embed_covers_bulk():
+    """Write the covers Bookhoard shows into the EPUB/KEPUB files of many books (background job)."""
+    import threading
+    d = request.get_json(force=True) or {}
+    ids = [int(x) for x in d.get("book_ids") or []]
+    force = bool(d.get("force"))
+    if _embed_job["running"]:
+        return jsonify(_embed_job)
+    _embed_job.update(running=True, done=0, total=len(ids), written=0, kept=0, skipped=0, failed=0)
+
+    def run():
+        try:
+            for bid in ids:
+                try:
+                    p = library.cover_file(bid)
+                    if not db.get_book(bid) or not p.exists():
+                        _embed_job["skipped"] += 1  # no cover in Bookhoard
+                    else:
+                        r = library.embed_cover(bid, p.read_bytes(), force=force)
+                        if r["written"]:
+                            _embed_job["written"] += 1
+                        elif r["kept"]:
+                            _embed_job["kept"] += 1  # the file's own cover is sharper
+                        else:
+                            _embed_job["skipped"] += 1  # no EPUB/KEPUB file
+                except Exception:
+                    log.exception("embedding the cover of book %s failed", bid)
+                    _embed_job["failed"] += 1
+                _embed_job["done"] += 1
+        finally:
+            _embed_job["running"] = False
+
+    threading.Thread(target=run, name="embed-covers", daemon=True).start()
+    return jsonify(_embed_job)
+
+
 @api.get("/api/books/<int:book_id>")
 def get_book(book_id: int):
     return jsonify(_with_shelves(_book_or_404(book_id)))
@@ -304,6 +360,17 @@ def set_cover(book_id: int):
             fields = library.download_cover(book_id, url, embed)
             if not fields:
                 return jsonify({"error": "Couldn't download an image from that address."}), 400
+        elif d.get("shelfmark_cover"):
+            # a cover from Shelfmark's search results ("/api/shelfmark/cover?p=…")
+            from urllib.parse import parse_qs as _pq, urlsplit as _us
+            path = (_pq(_us(d["shelfmark_cover"]).query).get("p") or [""])[0]
+            try:
+                data, _ctype = shelfmark.cover(path)
+            except shelfmark.ShelfmarkError as e:
+                return jsonify({"error": f"Couldn't get that cover from Shelfmark: {e}. Search again and retry."}), 400
+            fields = library.set_cover(book_id, data, embed)
+            if not fields:
+                return jsonify({"error": "That cover isn't an image Bookhoard can read."}), 400
         elif d.get("from_file"):
             for f in db.list_files(book_id):
                 data = ebookmeta.extract_cover(config.LIBRARY_DIR / f["file_path"])
@@ -355,23 +422,54 @@ def cover_candidates(book_id: int):
     def lc():
         found = lubimyczytac.candidates(b["title"], b["authors"], q, index=b.get("series_index"))
         return [{"source": "lubimyczytac", "label": "lubimyczytac", "title": c["title"], "authors": c["authors"],
-                 "cover_url": c["cover_url"], "url": c["url"], "score": c.get("score")}
+                 "cover_url": c["cover_url"], "url": c["url"], "score": c.get("score"), "isbn": c.get("isbn")}
                 for c in found if c.get("cover_url")][:10]
+    def sm():
+        """Covers of the matching releases on Anna's Archive (through Shelfmark) – Polish ones first."""
+        if q:
+            r = shelfmark.search(q)
+        else:
+            author = (b.get("authors") or [""])[0]
+            r = shelfmark.search("", title=lubimyczytac._search_title(b["title"]), author=author)
+        res = [x for x in r.get("results") or [] if x.get("cover_url")]
+        res.sort(key=lambda x: 0 if (x.get("lang") or "").lower() in ("pl", "polish", "polski") else 1)
+        seen, out = set(), []
+        for x in res:
+            if x["cover_url"] in seen:
+                continue
+            seen.add(x["cover_url"])
+            out.append({"source": "shelfmark", "label": "Anna's Archive", "title": x["title"],
+                        "authors": [x["author"]] if x.get("author") else [], "cover_url": x["cover_url"],
+                        "year": " · ".join(v for v in (x.get("year"), x.get("publisher"), (x.get("lang") or "").upper()) if v)})
+            if len(out) >= 12:
+                break
+        return out
+
     jobs = {"lubimyczytac": lc, "google": lambda: covers.google_books(b, q),
             "openlibrary": lambda: covers.open_library(b, q)}
+    if shelfmark.enabled():
+        jobs["shelfmark"] = sm
     if src != "all":
         jobs = {k: v for k, v in jobs.items() if k == src}
     out, errors = [], []
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         futs = {k: ex.submit(f) for k, f in jobs.items()}
         for k, fut in futs.items():
             try:
                 out += fut.result(timeout=40)
             except Exception as e:
                 errors.append(f"{k}: {e}")
+    if src in ("all", "eisbn"):
+        # e-ISBN by the book's ISBN and by the ISBNs of the closest lubimyczytac editions
+        isbns = [b.get("isbn") or ""] + [c["isbn"] for c in out if c.get("source") == "lubimyczytac"
+                                          and c.get("isbn") and (c.get("score") or 0) >= 0.9][:3]
+        try:
+            out = covers.eisbn([i for i in isbns if i]) + out
+        except Exception as e:
+            errors.append(f"e-isbn: {e}")
     if not out and errors:
         return jsonify({"error": "; ".join(errors)}), 502
-    # same edition by ISBN first (Google/Open Library), then lubimyczytac in its own order
+    # e-ISBN (the publisher's own file) first, then the other sources
     return jsonify(out)
 
 

@@ -694,7 +694,7 @@ body.reading .view { padding: 0; animation: none; }
 .cv-size:empty { display: none; }
 .cv-size.hi { background: #1f9d55; } .cv-size.mid { background: #c98500; }
 .cv-src { display: inline-block; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 4px; }
-.cv-src.cv-google { color: #3a7bd5; } .cv-src.cv-openlibrary { color: #8a6d3b; }
+.cv-src.cv-google { color: #3a7bd5; } .cv-src.cv-openlibrary { color: #8a6d3b; } .cv-src.cv-shelfmark { color: #2f8f5b; } .cv-src.cv-eisbn { color: #b23a48; }
 .see-all.link-like { border: 0; background: none; cursor: pointer; font: inherit; padding: 0; }
 
 /* Shelfmark discover: narrower search */
@@ -735,3 +735,4 @@ body.reading .view { padding: 0; animation: none; }
 .card.missing .card-title, .card.missing .card-author { opacity: .75; }
 .have-of { color: var(--accent); font-weight: 600; }
 .grid + .section { margin-top: 28px; }
+#bulk-count { white-space: nowrap; }

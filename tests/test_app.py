@@ -1758,3 +1758,88 @@ def test_lc_apply_takes_series_with_volume():
                "fields": ["series"]}, headers=AUTH).json
     assert (b["series"], b["series_index"]) == ("Inny cykl", None)
     library.delete_book(bid)
+
+
+def test_select_all_ids_and_bulk_cover_embed():
+    import time as _t
+    c = client()
+    ids = c.get("/api/books/ids", headers=AUTH).json["ids"]
+    assert len(ids) == c.get("/api/books?limit=1", headers=AUTH).json["total"]
+    bid = library.import_file(make_epub(TMP / "emb" / "okl.epub", "Okładka", "Jan Nowak", color=(10, 120, 30)), move=True)
+    from PIL import Image
+    import io
+    buf = io.BytesIO(); Image.new("RGB", (1000, 1500), (200, 30, 30)).save(buf, "JPEG")
+    library.set_cover(bid, buf.getvalue(), embed=False)
+    r = c.post("/api/books/covers/embed", json={"book_ids": [bid, 999999], "force": True}, headers=AUTH).json
+    for _ in range(50):
+        st = c.get("/api/books/covers/embed", headers=AUTH).json
+        if not st["running"]:
+            break
+        _t.sleep(0.1)
+    assert (st["done"], st["written"], st["skipped"]) == (2, 1, 1)
+    f = Path(os.environ["LIBRARY_DIR"]) / db.get_book(bid)["file_path"]
+    from app import ebookmeta
+    assert Image.open(io.BytesIO(ebookmeta.extract_cover(f))).getpixel((10, 10))[0] > 150
+    library.delete_book(bid)
+
+
+def test_cover_candidates_from_shelfmark():
+    from app import shelfmark
+    from app.config import config
+    from tests.fake_shelfmark import KEY, serve, state_big
+    st = {}
+    url, srv = serve(st)
+    old = (config.SHELFMARK_URL, config.SHELFMARK_API_KEY)
+    state_big[0] = True
+    try:
+        config.SHELFMARK_URL, config.SHELFMARK_API_KEY = url, KEY
+        c = client()
+        bid = library.import_file(make_epub(TMP / "smc" / "lalka.epub", "Lalka", "Bolesław Prus"), move=True)
+        got = c.get(f"/api/books/{bid}/cover/candidates?source=shelfmark", headers=AUTH).json
+        assert got and all(x["source"] == "shelfmark" and x["cover_url"].startswith("/api/shelfmark/cover?") for x in got)
+        assert st["last_search"].get("title") == ["Lalka"] and st["last_search"].get("author") == ["Bolesław Prus"]
+        r = c.post(f"/api/books/{bid}/cover", json={"shelfmark_cover": got[0]["cover_url"]}, headers=AUTH)
+        assert r.status_code == 200 and r.json["cover"], r.json
+        bad = c.post(f"/api/books/{bid}/cover", json={"shelfmark_cover": "/api/shelfmark/cover?p=https://evil.example/x.png"}, headers=AUTH)
+        assert bad.status_code == 400
+        library.delete_book(bid)
+    finally:
+        config.SHELFMARK_URL, config.SHELFMARK_API_KEY = old
+        state_big[0] = False
+        srv.shutdown()
+
+
+EISBN_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<ONIXMessage release="3.0" xmlns="http://ns.editeur.org/onix/3.0/reference"><Header><SenderName>Serwis e-ISBN</SenderName></Header>
+<Product><RecordReference>pl-eisbn-1</RecordReference><ProductIdentifier><ProductIDType>15</ProductIDType><IDValue>9788381884105</IDValue></ProductIdentifier>
+<DescriptiveDetail><TitleDetail><TitleType>01</TitleType><TitleElement><TitleElementLevel>01</TitleElementLevel><TitleText>Kroniki Diuny</TitleText></TitleElement></TitleDetail>
+<Contributor><ContributorRole>A01</ContributorRole><PersonNameInverted>Frank Herbert</PersonNameInverted></Contributor></DescriptiveDetail>
+<CollateralDetail><SupportingResource><ResourceContentType>01</ResourceContentType><ContentAudience>00</ContentAudience><ResourceMode>03</ResourceMode>
+<ResourceVersion><ResourceForm>02</ResourceForm><ResourceLink>https://www.elibri.com.pl/attachments/x/cover-y/original.jpg</ResourceLink></ResourceVersion></SupportingResource>
+<SupportingResource><ResourceContentType>15</ResourceContentType><ResourceVersion><ResourceLink>https://example.com/sample.pdf</ResourceLink></ResourceVersion></SupportingResource></CollateralDetail>
+<PublishingDetail><PublishingDate><PublishingDateRole>01</PublishingDateRole><Date>20210127</Date></PublishingDate></PublishingDetail></Product></ONIXMessage>"""
+
+
+def test_eisbn_covers(monkeypatch):
+    from app import covers, http
+    got = covers.parse_eisbn(EISBN_XML)
+    assert got == [{"source": "eisbn", "label": "e-ISBN (BN)", "cover_url": "https://www.elibri.com.pl/attachments/x/cover-y/original.jpg",
+                    "title": "Kroniki Diuny", "authors": ["Frank Herbert"], "year": "2021"}]
+    assert covers.isbn13("83-7054-061-9") == "9788370540616" and covers.isbn13("978-83-8188-410-5") == "9788381884105"
+    asked = []
+
+    class R:
+        def __init__(self, body): self.content = body.encode()
+
+    monkeypatch.setattr(http, "get", lambda url, **kw: asked.append(url) or R(EISBN_XML if "9788381884105" in url else "<ONIXMessage/>"))
+    monkeypatch.setattr(covers, "google_books", lambda b, q=None, limit=4: [])
+    monkeypatch.setattr(covers, "open_library", lambda b, q=None, limit=4: [])
+    monkeypatch.setattr(lubimyczytac, "candidates", lambda *a, **kw: [])
+    c = client()
+    bid = library.import_file(make_epub(TMP / "eis" / "diuna.epub", "Diuna", "Frank Herbert"), move=True)
+    db.update_book(bid, {"isbn": "978-83-8188-410-5"})
+    cands = c.get(f"/api/books/{bid}/cover/candidates", headers=AUTH).json
+    assert cands[0]["source"] == "eisbn" and cands[0]["cover_url"].endswith("original.jpg")
+    assert any("e-isbn.pl/IsbnWeb/api.xml?isbn=9788381884105" in u for u in asked)
+    assert covers.by_isbn({"isbn": "9788381884105"})[0].endswith("original.jpg")
+    library.delete_book(bid)
