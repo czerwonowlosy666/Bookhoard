@@ -182,6 +182,14 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE books ADD COLUMN formats TEXT")
     if "cover_color" not in cols:
         c.execute("ALTER TABLE books ADD COLUMN cover_color TEXT")
+    scols = {r[1] for r in c.execute("PRAGMA table_info(shelves)")}
+    if "tag_rule" not in scols:  # JSON list of tags whose books the shelf always holds
+        c.execute("ALTER TABLE shelves ADD COLUMN tag_rule TEXT")
+    sbcols = {r[1] for r in c.execute("PRAGMA table_info(shelf_books)")}
+    if "auto" not in sbcols:  # 1 = put there by the shelf's tag rule
+        c.execute("ALTER TABLE shelf_books ADD COLUMN auto INTEGER NOT NULL DEFAULT 0")
+    c.execute("CREATE TABLE IF NOT EXISTS shelf_excluded (shelf_id INTEGER NOT NULL REFERENCES shelves(id) "
+              "ON DELETE CASCADE, book_id INTEGER NOT NULL, PRIMARY KEY (shelf_id, book_id))")
     acols = {r[1] for r in c.execute("PRAGMA table_info(authors)")}
     for col in ("photo_source", "photo_page", "bio_source"):
         if col not in acols:
@@ -434,6 +442,7 @@ def search_books(q: str = "", author: str | None = None, series: str | None = No
     if no_cover:
         where.append("(cover IS NULL OR cover = '')")
     if shelf is not None:
+        sync_tag_shelves()
         where.append("id IN (SELECT book_id FROM shelf_books WHERE shelf_id = ?)")
         params.append(shelf)
         if sort == "added":
@@ -468,7 +477,54 @@ def search_books(q: str = "", author: str | None = None, series: str | None = No
 
 # ---------------------------------------------------------------- shelves
 
+def shelf_tags(shelf: dict) -> list[str]:
+    try:
+        v = json.loads(shelf.get("tag_rule") or "[]")
+        return [str(x) for x in v if str(x).strip()] if isinstance(v, list) else []
+    except ValueError:
+        return []
+
+
+def sync_tag_shelves() -> None:
+    """Shelves with a tag rule hold every book carrying one of those tags (case doesn't matter).
+    Books put there by the rule (auto=1) leave when the tag goes; books added by hand stay; a book
+    the user took off such a shelf stays off (shelf_excluded)."""
+    rules = [dict(r) for r in query("SELECT id, tag_rule FROM shelves WHERE tag_rule IS NOT NULL "
+                                    "AND tag_rule NOT IN ('', '[]')")]
+    if not rules:
+        return
+    tagged: dict[str, set[int]] = {}
+    for r in query("SELECT id, tags FROM books WHERE tags IS NOT NULL AND tags != '[]'"):
+        try:
+            for t in json.loads(r["tags"] or "[]"):
+                tagged.setdefault(str(t).casefold(), set()).add(r["id"])
+        except ValueError:
+            continue
+    now = time.time()
+    with _lock:
+        c = conn()
+        for rule in rules:
+            sid = rule["id"]
+            want: set[int] = set()
+            for t in shelf_tags(rule):
+                want |= tagged.get(t.casefold(), set())
+            want -= {x[0] for x in c.execute("SELECT book_id FROM shelf_excluded WHERE shelf_id = ?", (sid,))}
+            have = {x[0]: x[1] for x in c.execute("SELECT book_id, auto FROM shelf_books WHERE shelf_id = ?", (sid,))}
+            add = sorted(want - set(have))
+            gone = [b for b, auto in have.items() if auto and b not in want]
+            if not add and not gone:
+                continue
+            pos = c.execute("SELECT COALESCE(MAX(position), 0) FROM shelf_books WHERE shelf_id = ?", (sid,)).fetchone()[0]
+            for i, bid in enumerate(add, 1):
+                c.execute("INSERT OR IGNORE INTO shelf_books (shelf_id, book_id, position, added_at, auto) VALUES (?,?,?,?,1)",
+                          (sid, bid, pos + i, now))
+            for bid in gone:
+                c.execute("DELETE FROM shelf_books WHERE shelf_id = ? AND book_id = ? AND auto = 1", (sid, bid))
+        c.commit()
+
+
 def list_shelves() -> list[dict]:
+    sync_tag_shelves()
     rows = query(
         "SELECT s.*, (SELECT COUNT(*) FROM shelf_books sb WHERE sb.shelf_id = s.id) AS count, "
         "(SELECT b.cover FROM shelf_books sb JOIN books b ON b.id = sb.book_id "
@@ -477,6 +533,7 @@ def list_shelves() -> list[dict]:
     out = []
     for r in rows:
         d = dict(r)
+        d["tags"] = shelf_tags(d)
         d["covers"] = [x[0] for x in query(
             "SELECT b.id FROM shelf_books sb JOIN books b ON b.id = sb.book_id "
             "WHERE sb.shelf_id = ? AND b.cover IS NOT NULL ORDER BY sb.position, sb.added_at LIMIT 4",
@@ -487,7 +544,11 @@ def list_shelves() -> list[dict]:
 
 def get_shelf(shelf_id: int) -> dict | None:
     rows = query("SELECT * FROM shelves WHERE id = ?", (shelf_id,))
-    return dict(rows[0]) if rows else None
+    if not rows:
+        return None
+    d = dict(rows[0])
+    d["tags"] = shelf_tags(d)
+    return d
 
 
 def create_shelf(name: str, description: str = "", color: str = "", icon: str = "") -> int:
@@ -496,10 +557,24 @@ def create_shelf(name: str, description: str = "", color: str = "", icon: str = 
 
 
 def update_shelf(shelf_id: int, **fields: Any) -> None:
-    fields = {k: v for k, v in fields.items() if k in ("name", "description", "color", "icon")}
+    if "tags" in fields:
+        tags = fields.pop("tags")
+        if isinstance(tags, str):
+            tags = tags.split(",")
+        clean: list[str] = []
+        for t in tags or []:
+            t = str(t).strip()
+            if t and t.casefold() not in {x.casefold() for x in clean}:
+                clean.append(t)
+        fields["tag_rule"] = json.dumps(clean, ensure_ascii=False) if clean else None
+        if not clean:  # rule removed: the books it brought leave the shelf
+            execute("DELETE FROM shelf_books WHERE shelf_id = ? AND auto = 1", (shelf_id,))
+    fields = {k: v for k, v in fields.items() if k in ("name", "description", "color", "icon", "tag_rule")}
     if fields:
         sets = ", ".join(f"{k} = ?" for k in fields)
         execute(f"UPDATE shelves SET {sets} WHERE id = ?", [*fields.values(), shelf_id])
+    if "tag_rule" in fields:
+        sync_tag_shelves()
 
 
 def delete_shelf(shelf_id: int) -> None:
@@ -511,10 +586,15 @@ def add_to_shelf(shelf_id: int, book_id: int) -> None:
                 (shelf_id,))[0][0]
     execute("INSERT OR IGNORE INTO shelf_books (shelf_id, book_id, position, added_at) VALUES (?,?,?,?)",
             (shelf_id, book_id, pos, time.time()))
+    execute("UPDATE shelf_books SET auto = 0 WHERE shelf_id = ? AND book_id = ?", (shelf_id, book_id))  # now by hand
+    execute("DELETE FROM shelf_excluded WHERE shelf_id = ? AND book_id = ?", (shelf_id, book_id))
 
 
 def remove_from_shelf(shelf_id: int, book_id: int) -> None:
     execute("DELETE FROM shelf_books WHERE shelf_id = ? AND book_id = ?", (shelf_id, book_id))
+    s = get_shelf(shelf_id)
+    if s and s["tags"]:  # taken off a tag shelf: the rule mustn't put it straight back
+        execute("INSERT OR IGNORE INTO shelf_excluded (shelf_id, book_id) VALUES (?, ?)", (shelf_id, book_id))
 
 
 def reorder_shelf(shelf_id: int, book_ids: list[int]) -> None:
@@ -527,6 +607,7 @@ def reorder_shelf(shelf_id: int, book_ids: list[int]) -> None:
 
 
 def shelves_for_book(book_id: int) -> list[int]:
+    sync_tag_shelves()
     return [r[0] for r in query("SELECT shelf_id FROM shelf_books WHERE book_id = ?", (book_id,))]
 
 

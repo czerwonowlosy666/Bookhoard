@@ -253,6 +253,9 @@ window.I18N_PL = {
   "{0} skipped (no cover or no EPUB)": "pominięto {0} (brak okładki lub EPUB)", "{0} failed": "błędy: {0}",
   "Cover from Anna's Archive": "Okładka z Anna's Archive",
   "Cover from e-ISBN (Biblioteka Narodowa)": "Okładka z e-ISBN (Biblioteka Narodowa)",
+  "Books with tag": "Książki z tagiem", "e.g. fantasy, horror (optional)": "np. fantasy, horror (opcjonalnie)",
+  "Every book with one of these tags is on this shelf automatically – also ones tagged later. You can still add books by hand.": "Każda książka z jednym z tych tagów trafia na tę półkę automatycznie – także otagowana później. Nadal możesz dodawać książki ręcznie.",
+  "Automatically: books tagged {0}": "Automatycznie: książki z tagiem {0}",
   "Proposed fixes": "Proponowane poprawki", "Review & repair": "Przejrzyj i napraw", "✓ Every book matches its files.": "✓ Każda książka zgadza się ze swoimi plikami.",
   "After repairing, use ✦ / “Match with lubimyczytac” to fill in details again — matches are now double-checked against the title and author.": "Po naprawie użyj ✦ / „Dopasuj z lubimyczytac”, aby ponownie uzupełnić dane — dopasowania są teraz sprawdzane z tytułem i autorem.",
 

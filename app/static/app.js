@@ -293,6 +293,7 @@ function libraryHeader() {
       <div class="hero-inner"><div class="mosaic">${mosaic}</div><div>
         <div class="kicker">Bookshelf</div><h1>${esc((s.icon || "📚") + " " + s.name)}</h1>
         <div class="sub">${s.description ? esc(s.description) + " · " : ""}<span id="count-label"></span>${currentSort() === "shelf" ? " · drag covers to reorder" : ""}</div>
+        ${(s.tags || []).length ? `<div class="sub">🏷 ${esc(t("Automatically: books tagged {0}", s.tags.join(", ")))}</div>` : ""}
         <div class="hero-actions"><button class="btn" id="edit-shelf">Edit shelf</button><a class="btn" href="#/shelves">All shelves</a>${sortSelectHTML()}</div>
       </div></div></div>`;
   }
@@ -635,13 +636,17 @@ async function editShelf(shelf, addBookId) {
   const res = await formModal(`<h2>${shelf ? "Edit shelf" : "New bookshelf"}</h2>
     <input name="name" value="${esc(shelf?.name || "")}" placeholder="e.g. To read, Fantasy, Kids" required autofocus>
     <input name="description" value="${esc(shelf?.description || "")}" placeholder="Description (optional)">
+    <div class="field-label">${t("Books with tag")}</div>
+    <input name="tags" id="shelf-tags" value="${esc((shelf?.tags || []).join(", "))}" placeholder="${esc(t("e.g. fantasy, horror (optional)"))}" autocomplete="off">
+    <div class="hint" style="margin:-4px 0 8px">${t("Every book with one of these tags is on this shelf automatically – also ones tagged later. You can still add books by hand.")}</div>
     <div class="field-label">Icon</div>
     <div class="swatches">${SHELF_ICONS.map((ic) => `<label><input type="radio" name="icon" value="${ic}" ${ic === icon ? "checked" : ""}><span>${ic}</span></label>`).join("")}</div>
     <div class="field-label">Colour</div>
     <div class="swatches colors">${SHELF_COLORS.map((c) => `<label><input type="radio" name="color" value="${c}" ${c === color ? "checked" : ""}><span style="background:${c}"></span></label>`).join("")}</div>
     <div class="modal-actions">${shelf ? `<button type="button" class="btn danger" data-delete style="margin-right:auto">Delete shelf</button>` : ""}
       <button value="cancel" class="btn" formnovalidate>Cancel</button><button value="ok" class="btn primary">${shelf ? "Save" : "Create"}</button></div>`,
-  (body) => { $("[data-delete]", body)?.addEventListener("click", async () => {
+  (body) => { attachSuggest($("#shelf-tags", body), "tags", ",");
+    $("[data-delete]", body)?.addEventListener("click", async () => {
       $("#modal").close("cancel");
       if (await confirmModal("Delete this shelf?", "The books stay in your library.", "Delete shelf")) {
         await api(`/api/shelves/${shelf.id}`, { method: "DELETE" }); toast("Shelf deleted"); await loadSidebar(); location.hash = "#/shelves";

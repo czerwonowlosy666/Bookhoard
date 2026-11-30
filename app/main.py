@@ -930,6 +930,8 @@ def create_shelf():
     if db.query("SELECT 1 FROM shelves WHERE name = ?", (name,)):
         return jsonify({"error": "a shelf with this name already exists"}), 409
     sid = db.create_shelf(name, data.get("description", ""), data.get("color", ""), data.get("icon", ""))
+    if data.get("tags"):
+        db.update_shelf(sid, tags=data["tags"])
     return jsonify(db.get_shelf(sid))
 
 

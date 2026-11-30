@@ -1843,3 +1843,30 @@ def test_eisbn_covers(monkeypatch):
     assert any("e-isbn.pl/IsbnWeb/api.xml?isbn=9788381884105" in u for u in asked)
     assert covers.by_isbn({"isbn": "9788381884105"})[0].endswith("original.jpg")
     library.delete_book(bid)
+
+
+def test_tag_shelf_follows_tags():
+    c = client()
+    a = library.import_file(make_epub(TMP / "ts" / "a.epub", "Książka A", "Jan Nowak"), move=True)
+    b = library.import_file(make_epub(TMP / "ts" / "b.epub", "Książka B", "Jan Nowak"), move=True)
+    db.update_book(a, {"tags": ["Horror"]})
+    sid = c.post("/api/shelves", json={"name": "Straszne", "tags": "horror, Groza"}, headers=AUTH).json["id"]
+    ids = lambda: {x["id"] for x in c.get(f"/api/books?shelf={sid}&limit=100", headers=AUTH).json["books"]}
+    assert ids() == {a}  # case doesn't matter
+    db.update_book(b, {"tags": ["groza"]})  # tagged later → on the shelf
+    assert ids() == {a, b}
+    assert sid in c.get(f"/api/books/{b}", headers=AUTH).json["shelves"]
+    db.update_book(a, {"tags": []})  # tag gone → off the shelf
+    assert ids() == {b}
+    c.delete(f"/api/shelves/{sid}/books/{b}", headers=AUTH)  # taken off by hand → stays off
+    assert ids() == set()
+    c.post(f"/api/shelves/{sid}/books", json={"book_ids": [b, a]}, headers=AUTH)  # by hand → stays even without tag
+    assert ids() == {a, b}
+    db.update_book(b, {"tags": []})
+    assert ids() == {a, b}
+    sh = next(x for x in c.get("/api/shelves", headers=AUTH).json if x["id"] == sid)
+    assert sh["tags"] == ["horror", "Groza"] and sh["count"] == 2
+    c.patch(f"/api/shelves/{sid}", json={"tags": ""}, headers=AUTH)  # rule off
+    assert c.get(f"/api/shelves", headers=AUTH).json and ids() == {a, b}
+    c.delete(f"/api/shelves/{sid}", headers=AUTH)
+    library.delete_book(a); library.delete_book(b)
