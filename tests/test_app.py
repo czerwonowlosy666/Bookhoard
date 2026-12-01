@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 TMP = Path(tempfile.mkdtemp())
 os.environ.update(DATA_DIR=str(TMP / "data"), LIBRARY_DIR=str(TMP / "books"),
-                  INGEST_DIR=str(TMP / "ingest"), APP_PASSWORD="secret", LC_AUTO_METADATA="false",
+                  INGEST_DIR=str(TMP / "ingest"), APP_PASSWORD="secret", LC_AUTO_METADATA="false", DOWNLOADS_ENABLED="true", METADATA_SOURCES="lubimyczytac",
                   WRITE_EPUB_METADATA="true")
 
 from app import annas, db, ebookmeta, library, lubimyczytac  # noqa: E402
@@ -966,7 +966,7 @@ def test_server_settings_and_effects():
 
     r = c.delete("/api/settings", headers=AUTH)
     assert r.status_code == 200 and config.LC_MIN_SCORE == 0.72 and config.DOWNLOAD_SHELF == 0
-    assert not db.query("SELECT * FROM settings")
+    assert not db.query("SELECT * FROM settings WHERE key NOT LIKE '\\_%' ESCAPE '\\'")
 
 
 def test_backup_and_restore():
@@ -2020,3 +2020,238 @@ def test_year_in_review_and_pwa():
     assert sw.status_code == 200 and "__VERSION__" not in sw.get_data(as_text=True) and "javascript" in sw.headers["Content-Type"]
     for bid in (a, b):
         db.execute("DELETE FROM reading WHERE book_id = ?", (bid,)); library.delete_book(bid)
+
+
+
+def test_own_marks_status_stars_note():
+    from app import reading
+    c = client()
+    ids = [library.import_file(make_epub(TMP / "mk" / f"m{i}.epub", f"Ocenka {i}", "Autor Marków"), move=False) for i in range(4)]
+    a, b, d, e = ids
+    q = lambda s: {x["id"] for x in c.get(f"/api/books?author=Autor%20Marków&{s}", headers=AUTH).json["books"]}
+
+    assert c.put(f"/api/reading/marks/{a}", json={"status": "want", "rating": 9, "note": " Polecił Marek "}, headers=AUTH).status_code == 200
+    m = c.get(f"/api/books/{a}", headers=AUTH).json["mine"]
+    assert m == {"status": "want", "status_set": True, "rating": 9, "note": "Polecił Marek"}
+    assert c.put(f"/api/reading/marks/{b}", json={"rating": 11}, headers=AUTH).status_code == 400
+    c.put(f"/api/reading/marks/{b}", json={"rating": 6}, headers=AUTH)
+    # "read" on the book page marks it finished, like the old button
+    r = c.put(f"/api/reading/marks/{d}", json={"status": "read"}, headers=AUTH).json
+    assert r["status"] == "read" and r["reading"]["finished"]
+    # progress alone gives an automatic status
+    admin = c.get("/api/me", headers=AUTH).json["id"]
+    reading.update(admin, e, 0.3)
+    assert q("status=reading") == {e} and q("status=read") == {d} and q("status=want") == {a}
+    assert q("status=none") == {b}
+    # starting a "want" book moves it to "reading"; finishing makes it "read"
+    reading.update(admin, a, 0.1)
+    assert q("status=reading") == {a, e}
+    reading.update(admin, a, 1.0)
+    assert q("status=read") == {a, d}
+    # stars: minimum whole stars, 0 = not rated; note filter; sort by my rating
+    assert q("stars=4") == {a} and q("stars=3") == {a, b} and q("stars=0") == {d, e}
+    assert q("note=1") == {a}
+    order = [x["id"] for x in c.get("/api/books?author=Autor%20Marków&sort=mine", headers=AUTH).json["books"]]
+    assert order[:2] == [a, b]
+    lst = {x["id"]: x["mine"] for x in c.get("/api/books?author=Autor%20Marków", headers=AUTH).json["books"]}
+    assert lst[a] == {"status": "read", "rating": 9, "note": True} and lst[e]["status"] == "reading"
+    assert c.get("/api/books/ids?author=Autor%20Marków&stars=3", headers=AUTH).json["ids"] and \
+        set(c.get("/api/books/ids?author=Autor%20Marków&stars=3", headers=AUTH).json["ids"]) == {a, b}
+    assert c.get("/api/books?status=bogus", headers=AUTH).status_code == 400
+    # bulk status (no statistics change), counts, clearing
+    assert c.put("/api/reading/marks", json={"book_ids": [b, e], "status": "want"}, headers=AUTH).json["updated"] == 2
+    assert q("status=want") == {b, e}
+    assert c.get("/api/reading/marks", headers=AUTH).json["want"] >= 2
+    c.put(f"/api/reading/marks/{d}", json={"status": "none"}, headers=AUTH)
+    assert not reading.get(admin, d)["finished"] and d in q("status=none")
+    # marks are per user
+    c.post("/api/users", json={"username": "kasia", "password": "haslo12", "is_admin": False}, headers=AUTH)
+    k = client()
+    k.post("/api/login", json={"username": "kasia", "password": "haslo12"})
+    assert k.get(f"/api/books/{a}").json["mine"]["rating"] is None
+    assert k.put(f"/api/reading/marks/{a}", json={"rating": 2}).status_code == 200
+    assert c.get(f"/api/books/{a}", headers=AUTH).json["mine"]["rating"] == 9
+    # clearing everything removes the row
+    for x in (b,):
+        c.put(f"/api/reading/marks/{x}", json={"status": None, "rating": 0, "note": ""}, headers=AUTH)
+    from app import db as _db
+    assert not _db.query("SELECT 1 FROM user_books WHERE user_id = ? AND book_id = ?", (admin, b))
+
+
+def test_first_run_setup_login_limit_and_downloads_switch():
+    from app import users
+    from app.config import config
+    c = client()
+    # --- first run: no password anywhere → everything leads to /setup
+    real = users.auth_required
+    users.auth_required = lambda: False
+    try:
+        anon = client()
+        assert anon.get("/", headers={"Accept": "text/html"}).headers["Location"].endswith("/setup")
+        assert anon.get("/api/stats", headers={"X-Bookhoard": "1"}).json["setup"] is True
+        assert anon.get("/opds/").status_code == 503
+        assert anon.get("/setup").status_code == 200
+        assert anon.post("/api/setup", json={"username": "ja", "password": "short"}).status_code == 400
+        config.OPEN_ACCESS = True  # deliberately open: no setup, everyone is the admin
+        assert anon.get("/api/stats").status_code == 200
+        config.OPEN_ACCESS = False
+        r = anon.post("/api/setup", json={"username": "admin", "password": "dlugiehaslo"})
+        assert r.status_code == 200 and "bookhoard_session" in r.headers.get("Set-Cookie", "")
+    finally:
+        users.auth_required = real
+        config.OPEN_ACCESS = False
+    assert c.post("/api/setup", json={"username": "x", "password": "dlugiehaslo"}, headers=AUTH).status_code == 409
+    assert users.check("admin", "dlugiehaslo")
+    # --- failed logins: 10 per IP + user name, then locked for 15 minutes (other names unaffected)
+    t = client()
+    for _ in range(users.MAX_FAILS):
+        assert t.post("/api/login", json={"username": "admin", "password": "zle"}).status_code == 401
+    assert t.post("/api/login", json={"username": "admin", "password": "dlugiehaslo"}).status_code == 429
+    import base64 as _b
+    basic = {"Authorization": "Basic " + _b.b64encode(b"admin:dlugiehaslo").decode()}
+    assert t.get("/opds/", headers=basic).status_code == 401
+    assert users.locked_out("127.0.0.1", "admin") and not users.locked_out("127.0.0.1", "kto")
+    users._fails.clear()
+    assert t.post("/api/login", json={"username": "admin", "password": "dlugiehaslo"}).status_code == 200
+    # --- downloads off: the endpoints refuse, the stats say so, Shelfmark covers aren't asked for
+    config.DOWNLOADS_ENABLED = False
+    try:
+        assert c.get("/api/stats", headers=AUTH).json["downloads"] is False
+        for path in ("/api/aa/search?q=x", "/api/downloads", "/api/shelfmark/status"):
+            r = c.get(path, headers=AUTH)
+            assert r.status_code == 403 and r.json["downloads_off"], path
+        assert c.post("/api/downloads", json={"link": "https://example.org/x.epub"}, headers=AUTH).status_code == 403
+    finally:
+        config.DOWNLOADS_ENABLED = True
+    assert c.get("/api/downloads", headers=AUTH).status_code == 200
+
+
+def test_downloads_stay_on_for_existing_installs():
+    from app import settings
+    from app.config import config
+    db.execute("DELETE FROM settings WHERE key IN ('_downloads_migrated', 'DOWNLOADS_ENABLED')")
+    old_env = os.environ.pop("DOWNLOADS_ENABLED")
+    config.DOWNLOADS_ENABLED = False
+    try:
+        old_key, config.AA_API_KEY = config.AA_API_KEY, "member-key"  # this install used Anna's Archive
+        settings.keep_downloads_for_existing_installs()
+        assert config.DOWNLOADS_ENABLED is True
+        # the choice made afterwards is kept: turning it off isn't undone on the next start
+        db.execute("DELETE FROM settings WHERE key = 'DOWNLOADS_ENABLED'")
+        config.DOWNLOADS_ENABLED = False
+        settings.keep_downloads_for_existing_installs()
+        assert config.DOWNLOADS_ENABLED is False
+    finally:
+        os.environ["DOWNLOADS_ENABLED"] = old_env
+        config.DOWNLOADS_ENABLED = True
+        config.AA_API_KEY = old_key
+
+
+def test_metadata_sources_openlibrary_google_hardcover_and_fallback():
+    import json as _json
+    from app import googlebooks, hardcover, metasrc, openlibrary, providers
+    from app.config import config
+    ol = _json.loads((FIX / "openlibrary_shining.json").read_text())  # captured from the live API
+
+    def fake_get_json(url, limiter, params=None, headers=None, timeout=20):
+        params = params or {}
+        if url.endswith("/search.json"):
+            return ol["info"] if params["q"].startswith("key:") else ol["search"]
+        if url.endswith("/works/OL81633W.json"):
+            return ol["work"]
+        if url.endswith("/works/OL81633W/editions.json"):
+            return ol["editions"]
+        if "/isbn/" in url:
+            raise RuntimeError("404")
+        if "googleapis.com/books/v1/volumes/" in url:  # one volume (shape as documented by Google)
+            return {"id": "gbX1", "volumeInfo": {
+                "title": "Lśnienie", "authors": ["Stephen King"], "publisher": "Prószyński i S-ka",
+                "publishedDate": "2021-03-02", "description": "<p>Jack Torrance <b>przyjmuje</b> posadę…</p>",
+                "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9788382152754"}], "pageCount": 520,
+                "categories": ["Fiction / Horror", "Fiction / Thrillers / Psychological"], "averageRating": 4.5,
+                "language": "pl", "imageLinks": {"thumbnail": "http://books.google.com/books/content?id=gbX1&zoom=1&edge=curl"}}}
+        if "googleapis.com/books/v1/volumes" in url:
+            return {"items": [{"id": "gbX1", "volumeInfo": {"title": "Lśnienie", "authors": ["Stephen King"],
+                                                           "publishedDate": "2021", "language": "pl",
+                                                           "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9788382152754"}]}}]}
+        raise AssertionError(url)
+
+    old_get, old_gql = metasrc.get_json, hardcover.gql
+    metasrc.get_json = fake_get_json
+    old_lc_match = lubimyczytac.match
+    lubimyczytac.match = lambda *a, **k: None  # lubimyczytac doesn't know the book
+    try:
+        # Open Library: the Polish edition's title/ISBN/publisher, the work's description and genres
+        d = openlibrary.fetch_book("https://openlibrary.org/works/OL81633W")
+        assert d["title"] == "Lśnienie" and d["isbn"] == "8371802072" and d["publisher"] == "Prószyński i S-ka"
+        assert d["cover_url"].endswith("/8152836-L.jpg") and d["authors"] == ["Stephen King"] and d["rating"] == 8.4
+        assert d["description"].startswith("The Shining is") and "Also contained" not in d["description"]
+        assert d["tags"] == ["horror", "thriller"] and d["published"] == "1998"
+        cands = openlibrary.candidates("Lśnienie", ["Stephen King"])
+        assert cands[0]["url"] == "https://openlibrary.org/works/OL81633W" and cands[0]["score"] >= 0.9
+        config.METADATA_LANGUAGE = "en"
+        assert openlibrary.fetch_book("https://openlibrary.org/works/OL81633W")["tags"] == ["horror", "thriller"]
+        assert openlibrary.fetch_book("https://openlibrary.org/works/OL81633W")["title"] == "The Shining"
+        config.METADATA_LANGUAGE = "pl"
+
+        # Google Books
+        g = googlebooks.fetch_book("https://books.google.com/books?id=gbX1")
+        assert g["description"] == "Jack Torrance przyjmuje posadę…" and g["isbn"] == "9788382152754"
+        assert g["tags"] == ["horror", "thriller"] and g["rating"] == 9.0 and "zoom=0" in g["cover_url"]
+
+        # priority list: lubimyczytac finds nothing → Open Library; Google Books fills what's missing (pages)
+        config.METADATA_SOURCES = "lubimyczytac,openlibrary,googlebooks"
+        m = providers.match("Lśnienie", ["Stephen King"])
+        assert m["source"] == "openlibrary" and m["lc_url"].endswith("OL81633W")
+        assert m["pages"] == 506  # Open Library's median (its Polish edition has none)
+        assert providers.name_of(m["lc_url"]) == "openlibrary" and providers.label_of(g["lc_url"]) == "Google Books"
+        c = client()
+        bid = library.import_file(make_epub(TMP / "ms" / "lsn.epub", "Lśnienie", "Stephen King"), move=False)
+        lst = c.get(f"/api/books/{bid}/lc/candidates", headers=AUTH).json
+        assert {x["source"] for x in lst} == {"openlibrary", "googlebooks"} and lst[0]["source_label"]
+        assert c.get(f"/api/books/{bid}/lc/candidates?source=googlebooks", headers=AUTH).json[0]["source"] == "googlebooks"
+        r = c.post(f"/api/books/{bid}/lc/apply", json={"url": "https://openlibrary.org/works/OL81633W"}, headers=AUTH)
+        assert r.status_code == 200 and r.json["lc_url"].endswith("OL81633W") and r.json["isbn"] == "8371802072"
+        assert c.get("/api/lc/book?url=https://example.org/x", headers=AUTH).status_code == 400
+        assert c.get("/api/stats", headers=AUTH).json["metadata"]["sources"] == ["lubimyczytac", "openlibrary", "googlebooks"]
+
+        # settings: order kept, unknown names dropped, Hardcover needs a token, tokens never come back
+        r = c.put("/api/settings", json={"METADATA_SOURCES": "googlebooks, bogus, openlibrary"}, headers=AUTH)
+        assert r.status_code == 200 and r.json["METADATA_SOURCES"]["value"] == "googlebooks,openlibrary"
+        assert c.put("/api/settings", json={"METADATA_SOURCES": ""}, headers=AUTH).status_code == 400
+        assert c.put("/api/settings", json={"METADATA_SOURCES": "hardcover"}, headers=AUTH).status_code == 400
+        r = c.put("/api/settings", json={"METADATA_SOURCES": "hardcover,openlibrary", "HARDCOVER_TOKEN": "Bearer tok123",
+                                         "GOOGLE_BOOKS_API_KEY": "gkey"}, headers=AUTH)
+        assert r.status_code == 200 and r.json["HARDCOVER_TOKEN"] == {**r.json["HARDCOVER_TOKEN"], "value": "", "set": True}
+        assert "tok123" not in c.get("/api/settings", headers=AUTH).get_data(as_text=True)
+        assert hardcover.token() == "tok123" and providers.enabled() == ["hardcover", "openlibrary"]
+
+        # Hardcover: a translated title is found through the author's editions in the chosen language
+        def fake_gql(query, variables=None, tok=None):
+            if "search(" in query:
+                return {"search": {"results": _json.dumps({"hits": [{"document": {
+                    "id": 101, "title": "The Shining", "author_names": ["Stephen King"], "slug": "the-shining",
+                    "image": {"url": "https://img/en.jpg"}}}]})}}
+            if "_in: $ids" in query:
+                return {"editions": [{"book_id": 101, "title": "Lśnienie"}]}
+            if "books(where" in query:
+                return {"books": [{"id": 101, "title": "The Shining", "slug": "the-shining", "description": "Jack…",
+                                   "rating": 4.2, "cached_contributors": [{"author": {"name": "Stephen King"}, "contribution": None}],
+                                   "cached_tags": {"Genre": [{"tag": "Horror"}, {"tag": "Fiction"}]},
+                                   "book_series": [{"position": 1, "series": {"name": "The Shining"}}]}]}
+            if "language: {code2" in query:
+                return {"editions": [{"title": "Lśnienie", "isbn_13": "9788381234567", "image": {"url": "https://img/pl.jpg"},
+                                      "publisher": {"name": "Prószyński"}}]}
+            if "me {" in query:
+                return {"me": [{"username": "ja"}]}
+            raise AssertionError(query)
+        hardcover.gql = fake_gql
+        h = providers.match("Lśnienie", ["Stephen King"])
+        assert h["source"] == "hardcover" and h["title"] == "Lśnienie" and h["series"] == "The Shining"
+        assert h["tags"] == ["horror"] and h["cover_url"] == "https://img/pl.jpg" and h["rating"] == 8.4
+        assert c.post("/api/settings/hardcover-test", json={}, headers=AUTH).json["user"] == "ja"
+    finally:
+        metasrc.get_json, hardcover.gql, lubimyczytac.match = old_get, old_gql, old_lc_match
+        from app import settings
+        for k in ("METADATA_SOURCES", "HARDCOVER_TOKEN", "GOOGLE_BOOKS_API_KEY", "METADATA_LANGUAGE"):
+            settings.reset(k)

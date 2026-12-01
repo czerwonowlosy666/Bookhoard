@@ -28,7 +28,7 @@ def _fold(s: str) -> str:
 
 def _cycle_url(name: str) -> str | None:
     """The /cykl/ page, from any matched book of this series."""
-    for r in db.query("SELECT lc_url FROM books WHERE series = ? AND lc_url IS NOT NULL AND lc_url != '' "
+    for r in db.query("SELECT lc_url FROM books WHERE series = ? AND lc_url LIKE '%lubimyczytac.pl/ksiazka/%' "
                       "ORDER BY COALESCE(series_index, 999) LIMIT 3", (name,)):
         try:
             u = lubimyczytac.fetch_book(r[0]).get("series_url")

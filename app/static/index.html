@@ -42,9 +42,14 @@
       <a href="#/authors" data-nav="authors"><i>✒</i>Authors</a>
       <a href="#/series" data-nav="series"><i>📖</i>Series</a>
       <a href="#/stats" data-nav="stats"><i>📊</i>Statistics</a>
-      <a href="#/discover" data-nav="discover" class="admin-only"><i>🔎</i>Discover</a>
-      <a href="#/downloads" data-nav="downloads" class="admin-only"><i>⬇</i>Downloads <span class="badge" id="dl-badge" hidden></span></a>
+      <a href="#/discover" data-nav="discover" class="admin-only dl-only"><i>🔎</i>Discover</a>
+      <a href="#/downloads" data-nav="downloads" class="admin-only dl-only"><i>⬇</i>Downloads <span class="badge" id="dl-badge" hidden></span></a>
     </nav>
+
+    <div class="side-section">
+      <div class="side-head"><span>My books</span></div>
+      <div id="my-list" class="shelf-list"></div>
+    </div>
 
     <div class="side-section">
       <div class="side-head">
@@ -105,6 +110,7 @@
 <div class="bulkbar" id="bulkbar" hidden>
   <span id="bulk-count"></span>
   <select id="bulk-shelf"><option value="">Add to shelf…</option></select>
+  <select id="bulk-status"><option value="">Set status…</option><option value="want">🔖 Want to read</option><option value="reading">📖 Reading</option><option value="read">✓ Read</option><option value="none">No status</option></select>
   <button class="ghost admin-only" id="bulk-tag">Add tag</button>
   <button class="ghost admin-only" id="bulk-sync-tags" title="Refresh tags / covers of the selected books from lubimyczytac.pl">Refresh from lubimyczytac</button>
   <button class="ghost admin-only" id="bulk-kepub" title="Make a KEPUB (Kobo format) copy of the selected EPUBs">Make KEPUB</button>

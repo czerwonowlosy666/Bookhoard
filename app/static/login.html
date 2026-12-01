@@ -61,7 +61,9 @@
         location.href = next.startsWith("/") && !next.startsWith("//") ? next : "/";
         return;
       }
-      err.textContent = en ? "Wrong user name or password." : "Nieprawidłowy użytkownik lub hasło.";
+      err.textContent = r.status === 429
+        ? (en ? "Too many failed attempts – try again in 15 minutes." : "Za dużo nieudanych prób – spróbuj za 15 minut.")
+        : (en ? "Wrong user name or password." : "Nieprawidłowy użytkownik lub hasło.");
     } catch (x) { err.textContent = String(x); }
     btn.disabled = false;
   };

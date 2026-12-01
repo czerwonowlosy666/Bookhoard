@@ -62,7 +62,7 @@ def _new_tags(old: list[str], lc: list[str], mode: str) -> list[str]:
 
 def _run(ids: list[int], mode: str, match_unmatched: bool, review: bool,
          covers: bool = False, tags: bool = True) -> None:
-    from . import lubimyczytac
+    from . import providers
     for bid in ids:
         if _cancel.is_set():
             break
@@ -74,13 +74,16 @@ def _run(ids: list[int], mode: str, match_unmatched: bool, review: bool,
                  "old": book["tags"], "new": None, "status": None}
         try:
             url, details = book.get("lc_url"), None
+            relink = bool(url) and not providers.has(providers.name_of(url) or "")
+            if relink:
+                url = None  # its source isn't chosen any more: look the book up with the chosen ones
             if url:
-                details = lubimyczytac.fetch_book(url)
+                details = providers.fetch(url)
                 # a link saved by an older version may point at the wrong book – check it
-                if lubimyczytac.verify(details, book["title"], book["authors"]) < config.LC_MIN_SCORE:
+                if providers.verify(details, book["title"], book["authors"], book.get("isbn")) < config.LC_MIN_SCORE:
                     url, details = None, None
-            if not url and match_unmatched:
-                details = lubimyczytac.match(book["title"], book["authors"], book.get("isbn"), index=book.get("series_index"))
+            if not url and (match_unmatched or relink):
+                details = providers.match(book["title"], book["authors"], book.get("isbn"), index=book.get("series_index"))
                 if details:
                     url = details["lc_url"]
                     db.update_book(bid, {"lc_url": url})

@@ -383,6 +383,9 @@ def merge_books(keeper_id: int, other_id: int) -> None:
                   "finished_at) SELECT user_id, ?, percentage, device, source, updated_at, started_at, finished_at "
                   "FROM reading WHERE book_id = ?", (keeper_id, other_id))
         c.execute("UPDATE reading_events SET book_id = ? WHERE book_id = ?", (keeper_id, other_id))
+        # own status / stars / note: the kept book's win, the merged one's fill the gaps
+        c.execute("INSERT OR IGNORE INTO user_books (user_id, book_id, status, rating, note, updated_at) "
+                  "SELECT user_id, ?, status, rating, note, updated_at FROM user_books WHERE book_id = ?", (keeper_id, other_id))
         c.execute("DELETE FROM books WHERE id = ?", (other_id,))
         c.commit()
     cover_file(other_id).unlink(missing_ok=True)
@@ -423,14 +426,14 @@ def merge_duplicates() -> int:
 
 
 def auto_match(book_id: int) -> None:
-    from . import lubimyczytac
+    from . import providers
     book = db.get_book(book_id)
     if not book:
         return
     try:
-        details = lubimyczytac.match(book["title"], book["authors"], book.get("isbn"), index=book.get("series_index"))
+        details = providers.match(book["title"], book["authors"], book.get("isbn"), index=book.get("series_index"))
     except Exception as e:  # network trouble shouldn't break imports
-        log.warning("lubimyczytac lookup failed for %s: %s", book_id, e)
+        log.warning("metadata lookup failed for %s: %s", book_id, e)
         return
     if details:
         apply_metadata(book_id, details, status="matched")

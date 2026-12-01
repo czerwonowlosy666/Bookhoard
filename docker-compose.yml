@@ -1,7 +1,7 @@
 services:
   bookhoard:
-    build: .
-    image: bookhoard:latest
+    image: ghcr.io/czerwonowlosy666/bookhoard:latest   # or pin a version, e.g. :1.0.0
+    # build: .                                         # developers: build from this folder instead
     container_name: bookhoard
     restart: unless-stopped
     ports:

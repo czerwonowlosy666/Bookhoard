@@ -11,7 +11,8 @@ from urllib.parse import quote
 from flask import Blueprint, Flask, Response, abort, g, jsonify, redirect, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
-from . import annas, author_books, authors, backup, covers, pseudonyms, reading, users, kepub, duplicates, kosync, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
+from . import annas, author_books, authors, backup, covers, marks, pseudonyms, reading, users, kepub, duplicates, kosync, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
+from . import googlebooks, hardcover, openlibrary, providers  # noqa: F401  (metadata sources)
 from .config import config
 
 log = logging.getLogger("bookhoard")
@@ -22,7 +23,9 @@ STATIC = Path(__file__).parent / "static"
 # ------------------------------------------------------------------ auth
 
 SESSION_COOKIE = "bookhoard_session"
-PUBLIC = ("/healthz", "/manifest.webmanifest", "/favicon.ico", "/login", "/api/login", "/sw.js")
+PUBLIC = ("/healthz", "/manifest.webmanifest", "/favicon.ico", "/login", "/api/login", "/sw.js", "/setup", "/api/setup")
+# Anna's Archive / LibGen / Shelfmark: only when downloads are turned on
+DOWNLOAD_PATHS = ("/api/aa/", "/api/downloads", "/api/shelfmark/")
 # what a non-admin may change; everything else that isn't a read is for admins
 USER_WRITES = ("/api/shelves", "/api/reading", "/api/me", "/api/logout")
 ADMIN_READS = ("/api/settings", "/api/backup", "/api/users", "/api/maintenance", "/api/shelfmark", "/api/ingest",
@@ -37,15 +40,24 @@ def uid() -> int:
     return g.user["id"]
 
 
+def _client_ip() -> str:
+    return request.remote_addr or "?"
+
+
 def _resolve_user() -> dict | None:
     if not users.auth_required():
-        return users.first_admin()  # open mode (no passwords anywhere): like before
+        # no password anywhere: open only when asked for (OPEN_ACCESS); otherwise /setup comes first
+        return users.first_admin() if config.OPEN_ACCESS else None
     u = users.from_session(request.cookies.get(SESSION_COOKIE))
     if u:
         return u
     auth = request.authorization
     if auth and auth.username:
-        return users.check(auth.username, auth.password or "")
+        if users.locked_out(_client_ip(), auth.username):
+            return None
+        u = users.check(auth.username, auth.password or "")
+        users.note_attempt(_client_ip(), auth.username, ok=bool(u))
+        return u
     return None
 
 
@@ -56,6 +68,12 @@ def _require_auth():
     if p in PUBLIC or p.startswith("/static/"):
         g.user = None
         return None
+    if users.needs_setup():
+        if p.startswith("/api/") and request.headers.get("X-Bookhoard") == "1":
+            return jsonify({"error": "Create the admin account first", "setup": True}), 401
+        if request.method == "GET" and "text/html" in request.headers.get("Accept", "") and not p.startswith("/opds"):
+            return redirect("/setup")
+        return Response("Bookhoard isn't set up yet – open it in a web browser to create the admin account.", 503)
     u = _resolve_user()
     if not u:
         if p.startswith("/api/") and request.headers.get("X-Bookhoard") == "1":
@@ -65,6 +83,8 @@ def _require_auth():
         return Response("Authentication required", 401,  # OPDS readers, scripts: Basic auth
                         {"WWW-Authenticate": f'Basic realm="{config.APP_NAME}", charset="UTF-8"'})
     g.user = u
+    if not config.DOWNLOADS_ENABLED and p.startswith(DOWNLOAD_PATHS):
+        return jsonify({"error": "Downloads are turned off (Settings → Downloads).", "downloads_off": True}), 403
     if not u["is_admin"]:
         write = request.method not in ("GET", "HEAD", "OPTIONS")
         if (write and not p.startswith(USER_WRITES)) or (not write and p.startswith(ADMIN_READS)):
@@ -75,10 +95,30 @@ def _require_auth():
 @api.post("/api/login")
 def login():
     d = request.get_json(silent=True) or request.form
-    u = users.check(d.get("username", ""), d.get("password", ""))
+    name = d.get("username", "")
+    if users.locked_out(_client_ip(), name):
+        return jsonify({"error": "Too many failed attempts – try again in 15 minutes.", "locked": True}), 429
+    u = users.check(name, d.get("password", ""))
+    users.note_attempt(_client_ip(), name, ok=bool(u))
     if not u:
         time.sleep(0.6)  # slow down guessing
         return jsonify({"error": "Wrong user name or password."}), 401
+    resp = jsonify({"user": users.public(u)})
+    resp.set_cookie(SESSION_COOKIE, users.new_session(u["id"]), max_age=users.SESSION_DAYS * 86400,
+                    httponly=True, samesite="Lax", secure=request.is_secure)
+    return resp
+
+
+@api.post("/api/setup")
+def setup():
+    """First run: name the admin account and give it a password (only while no password exists)."""
+    if not users.needs_setup():
+        return jsonify({"error": "Already set up – log in instead."}), 409
+    d = request.get_json(silent=True) or request.form
+    try:
+        u = users.setup_admin(d.get("username", ""), d.get("password", ""))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     resp = jsonify({"user": users.public(u)})
     resp.set_cookie(SESSION_COOKIE, users.new_session(u["id"]), max_age=users.SESSION_DAYS * 86400,
                     httponly=True, samesite="Lax", secure=request.is_secure)
@@ -156,6 +196,7 @@ def _book_or_404(book_id: int) -> dict:
 def _with_shelves(b: dict) -> dict:
     b["shelves"] = db.shelves_for_book(b["id"], uid())
     b["reading"] = reading.get(uid(), b["id"])
+    b["mine"] = marks.get(uid(), b["id"])
     b["files"] = [{k: f[k] for k in ("id", "format", "size", "file_path")} for f in db.list_files(b["id"])]
     return b
 
@@ -173,7 +214,8 @@ def stats():
                     "write_cover_to_files": config.WRITE_COVER_TO_FILES,
                     "show_missing_volumes": config.SHOW_MISSING_VOLUMES,
                     "show_missing_author_books": config.SHOW_MISSING_AUTHOR_BOOKS,
-                    "shelfmark": shelfmark.enabled()})
+                    "shelfmark": shelfmark.enabled() and config.DOWNLOADS_ENABLED,
+                    "downloads": config.DOWNLOADS_ENABLED, "metadata": providers.info()})
 
 
 @api.get("/api/ingest")
@@ -194,6 +236,16 @@ def put_settings():
     try:
         return jsonify(settings.save(request.get_json(silent=True) or {}))
     except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@api.post("/api/settings/hardcover-test")
+def hardcover_test():
+    """Check a Hardcover token – the one typed in (not saved yet) or the saved one."""
+    typed = ((request.get_json(silent=True) or {}).get("token") or "").strip()
+    try:
+        return jsonify(hardcover.test(typed or None))
+    except Exception as e:
         return jsonify({"error": str(e)}), 400
 
 
@@ -301,6 +353,17 @@ def ingest_scan():
     return jsonify({"imported": n})
 
 
+def _mark_filters(a) -> dict:
+    """The user's own filters: ?status=want|reading|read|none, ?stars=1…5|0 (0 = not rated), ?note=1."""
+    st = a.get("status") or None
+    if st not in (None, "want", "reading", "read", "none"):
+        abort(400)
+    stars = a.get("stars") or None
+    if stars is not None and stars not in ("0", "1", "2", "3", "4", "5"):
+        abort(400)
+    return {"user_id": uid(), "status": st, "stars": stars, "note": a.get("note") == "1"}
+
+
 @api.get("/api/books")
 def list_books():
     a = request.args
@@ -308,9 +371,11 @@ def list_books():
         q=a.get("q", "").strip(), author=a.get("author") or None, series=a.get("series") or None,
         tag=a.get("tag") or None, sort=a.get("sort", "added"),
         shelf=_own_shelf_id(a.get("shelf", type=int)), limit=min(a.get("limit", 60, type=int), 500),
-        offset=a.get("offset", 0, type=int), no_cover=a.get("nocover") == "1")
+        offset=a.get("offset", 0, type=int), no_cover=a.get("nocover") == "1", **_mark_filters(a))
+    mine = marks.for_books(uid(), [b["id"] for b in books])
     for b in books:
         b.pop("description", None)
+        b["mine"] = mine.get(b["id"])
     return jsonify({"total": total, "books": books})
 
 
@@ -321,7 +386,7 @@ def list_book_ids():
     books, _ = db.search_books(
         q=a.get("q", "").strip(), author=a.get("author") or None, series=a.get("series") or None,
         tag=a.get("tag") or None, shelf=_own_shelf_id(a.get("shelf", type=int)), limit=1_000_000,
-        no_cover=a.get("nocover") == "1")
+        no_cover=a.get("nocover") == "1", **_mark_filters(a))
     return jsonify({"ids": [b["id"] for b in books]})
 
 
@@ -534,6 +599,8 @@ def cover_candidates(book_id: int):
                 for c in found if c.get("cover_url")][:10]
     def sm():
         """Covers of the matching releases on Anna's Archive (through Shelfmark) – Polish ones first."""
+        if not config.DOWNLOADS_ENABLED:
+            return []
         if q:
             r = shelfmark.search(q)
         else:
@@ -553,14 +620,17 @@ def cover_candidates(book_id: int):
                 break
         return out
 
-    jobs = {"lubimyczytac": lc, "google": lambda: covers.google_books(b, q),
-            "openlibrary": lambda: covers.open_library(b, q)}
-    if shelfmark.enabled():
+    jobs = {"google": lambda: covers.google_books(b, q), "openlibrary": lambda: covers.open_library(b, q)}
+    if providers.has("lubimyczytac"):
+        jobs["lubimyczytac"] = lc
+    if providers.has("hardcover"):
+        jobs["hardcover"] = lambda: hardcover.cover_candidates(b["title"], b["authors"], q, index=b.get("series_index"))
+    if shelfmark.enabled() and config.DOWNLOADS_ENABLED:
         jobs["shelfmark"] = sm
     if src != "all":
         jobs = {k: v for k, v in jobs.items() if k == src}
     out, errors = [], []
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=5) as ex:
         futs = {k: ex.submit(f) for k, f in jobs.items()}
         for k, fut in futs.items():
             try:
@@ -569,7 +639,7 @@ def cover_candidates(book_id: int):
                 errors.append(f"{k}: {e}")
     if src in ("all", "eisbn"):
         # e-ISBN by the book's ISBN and by the ISBNs of the closest lubimyczytac editions
-        isbns = [b.get("isbn") or ""] + [c["isbn"] for c in out if c.get("source") == "lubimyczytac"
+        isbns = [b.get("isbn") or ""] + [c["isbn"] for c in out if c.get("source") in ("lubimyczytac", "hardcover")
                                           and c.get("isbn") and (c.get("score") or 0) >= 0.9][:3]
         try:
             out = covers.eisbn([i for i in isbns if i]) + out
@@ -981,7 +1051,8 @@ def tags_block():
 def lc_candidates(book_id: int):
     b = _book_or_404(book_id)
     try:
-        return jsonify(lubimyczytac.candidates(b["title"], b["authors"], request.args.get("q") or None, index=b.get("series_index")))
+        return jsonify(providers.candidates(b["title"], b["authors"], request.args.get("q") or None,
+                                            index=b.get("series_index"), source=request.args.get("source") or None))
     except Exception as e:
         return jsonify({"error": str(e)}), 502
 
@@ -989,10 +1060,10 @@ def lc_candidates(book_id: int):
 @api.get("/api/lc/book")
 def lc_book():
     url = request.args.get("url", "")
-    if "lubimyczytac.pl/ksiazka/" not in url:
+    if not providers.name_of(url):
         abort(400)
     try:
-        return jsonify(lubimyczytac.fetch_book(url))
+        return jsonify(providers.fetch(url))
     except Exception as e:
         return jsonify({"error": str(e)}), 502
 
@@ -1002,7 +1073,7 @@ def lc_apply(book_id: int):
     _book_or_404(book_id)
     data = request.get_json(force=True) or {}
     try:
-        meta = data.get("meta") or lubimyczytac.fetch_book(data["url"])
+        meta = data.get("meta") or providers.fetch(data["url"])
     except Exception as e:
         return jsonify({"error": str(e)}), 502
     if data.get("block"):
@@ -1120,6 +1191,41 @@ def reading_put(book_id: int):
             return jsonify({"error": "percentage (0–1) required"}), 400
         r = reading.update(uid(), book_id, pct, source="web", device=d.get("device") or "Bookhoard")
     return jsonify(r or {})
+
+
+@api.get("/api/reading/marks")
+def marks_counts():
+    return jsonify(marks.counts(uid()))
+
+
+@api.put("/api/reading/marks/<int:book_id>")
+def marks_put(book_id: int):
+    """The user's status / stars (1–10 = half stars) / note for one book. Choosing "read" here also
+    marks the book finished (statistics, Continue reading), as the old "Mark as read" button did."""
+    d = request.get_json(force=True) or {}
+    kw = {k: d[k] for k in ("status", "rating", "note") if k in d}
+    _book_or_404(book_id)
+    if "status" in kw:
+        r = reading.get(uid(), book_id)
+        if kw["status"] == "read" and not (r and r["finished"]):
+            reading.set_finished(uid(), book_id, True)
+        elif kw["status"] not in ("read", None) and r and r["finished"]:
+            reading.set_finished(uid(), book_id, False)
+    try:
+        m = marks.update(uid(), book_id, **kw)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({**m, "reading": reading.get(uid(), book_id)})
+
+
+@api.put("/api/reading/marks")
+def marks_bulk():
+    """Set the status of many books (selection). Doesn't touch reading progress or statistics."""
+    d = request.get_json(force=True) or {}
+    st = d.get("status")
+    if st not in (None, "want", "reading", "read", "none"):
+        return jsonify({"error": "bad status"}), 400
+    return jsonify({"updated": marks.set_status_many(uid(), [int(x) for x in d.get("book_ids") or []], st)})
 
 
 @api.delete("/api/reading")
@@ -1260,7 +1366,9 @@ def create_app(start_background: bool = True) -> Flask:
     config.ensure_dirs()
     db.conn()
     settings.load()
+    settings.keep_downloads_for_existing_installs()
     reading.init()
+    marks.init()
     kepub.init()
     duplicates.init()
     users.init()
@@ -1273,9 +1381,19 @@ def create_app(start_background: bool = True) -> Flask:
 
     @app.get("/login")
     def login_page():
+        if users.needs_setup():
+            return redirect("/setup")
         if not users.auth_required():
             return redirect("/")
         return send_from_directory(STATIC, "login.html")
+
+    @app.get("/setup")
+    def setup_page():
+        if not users.needs_setup():
+            return redirect("/")
+        resp = send_from_directory(STATIC, "setup.html")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.errorhandler(Exception)
     def on_error(e):

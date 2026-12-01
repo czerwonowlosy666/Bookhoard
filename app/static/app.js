@@ -130,6 +130,7 @@ async function api(path, opts = {}) {
   const r = await fetch(path, o);
   let data = null;
   try { data = await r.json(); } catch (e) { /* not json */ }
+  if (r.status === 401 && data && data.setup) { location.href = "/setup"; throw new Error(data.error); }
   if (r.status === 401 && data && data.login) {  // session ended: back to the login page
     location.href = "/login?next=" + encodeURIComponent(location.pathname + location.hash);
     throw new Error(t("Please log in again"));
@@ -165,6 +166,69 @@ function stars(r, label = true) {
   const full = Math.round(r / 2);
   return `<span class="stars">${"★".repeat(full)}${"☆".repeat(5 - full)}${label ? `<small>${r.toFixed(1)}</small>` : ""}</span>`;
 }
+/* ── own marks: status, stars (1–10 = half stars), note ── */
+const STATUS = { want: ["🔖", "Want to read"], reading: ["📖", "Reading|status"], read: ["✓", "Read|status"] };
+function statusLabel(s) { return STATUS[s] ? `${STATUS[s][0]} ${t(STATUS[s][1])}` : ""; }
+function myStarsText(r) { if (!r) return ""; return "★".repeat(Math.floor(r / 2)) + (r % 2 ? "½" : ""); }
+function starInputHTML(r, id = "my-stars") {
+  return `<span class="star-input" id="${id}" role="slider" tabindex="0" aria-label="${esc(t("My rating"))}" aria-valuemin="0" aria-valuemax="10" aria-valuenow="${r || 0}" data-v="${r || 0}">${
+    [1, 2, 3, 4, 5].map((i) => `<span class="si" data-i="${i}">★</span>`).join("")}<small class="si-val"></small></span>`;
+}
+/* paint and wire a star input; onSet(value 0…10) */
+function wireStars(el, onSet) {
+  if (!el) return;
+  const paint = (v) => {
+    $$(".si", el).forEach((s) => { const i = Number(s.dataset.i); s.className = "si " + (v >= i * 2 ? "full" : v === i * 2 - 1 ? "half" : ""); });
+    $(".si-val", el).textContent = v ? (v / 2).toLocaleString(LANG) + "/5" : t("not rated");
+  };
+  const at = (e) => { const s = e.target.closest(".si"); if (!s) return null; const r = s.getBoundingClientRect(); return Number(s.dataset.i) * 2 - ((e.clientX - r.left) < r.width / 2 ? 1 : 0); };
+  paint(Number(el.dataset.v));
+  el.onmousemove = (e) => { const v = at(e); if (v) paint(v); };
+  el.onmouseleave = () => paint(Number(el.dataset.v));
+  el.onclick = (e) => { let v = at(e); if (!v) return; if (v === Number(el.dataset.v)) v = 0; el.dataset.v = v; el.setAttribute("aria-valuenow", v); paint(v); onSet(v); };
+  el.onkeydown = (e) => {
+    const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]; if (!d) return;
+    e.preventDefault(); const v = Math.max(0, Math.min(10, Number(el.dataset.v) + d)); el.dataset.v = v; paint(v); onSet(v);
+  };
+}
+/* the filter part of a list URL */
+const LIST_KEYS = ["tag", "author", "series", "shelf", "nocover", "status", "stars", "note"];
+function listParams(f, params = new URLSearchParams()) { for (const k of LIST_KEYS) if (f[k]) params.set(k, f[k]); return params; }
+function filterHash(change) {
+  const f = { ...state.filters, ...change };
+  const p = { status: f.status, stars: f.stars, note: f.note };
+  if (f.shelf) return link(`shelf/${f.shelf}`, p);
+  const base = { tag: f.tag, author: f.author, series: f.series, nocover: f.nocover, q: state.q };
+  const empty = !Object.values(base).some(Boolean) && !p.status && !p.stars && !p.note;
+  return link("library", { ...base, ...p, all: empty ? 1 : "" });  // all filters off → "All books", not home
+}
+function filterBarHTML() {
+  const f = state.filters || {};
+  const opt = (v, l, cur) => `<option value="${v}" ${String(cur || "") === v ? "selected" : ""}>${esc(l)}</option>`;
+  return `<div class="filter-bar">
+    <select id="f-status" class="${f.status ? "on" : ""}" aria-label="${esc(t("Status"))}">${opt("", t("Any status"), f.status)}${Object.keys(STATUS).map((s) => opt(s, statusLabel(s), f.status)).join("")}${opt("none", t("No status"), f.status)}</select>
+    <select id="f-stars" class="${f.stars ? "on" : ""}" aria-label="${esc(t("My rating"))}">${opt("", t("Any rating"), f.stars)}${[5, 4, 3, 2, 1].map((n) => opt(String(n), "★".repeat(n) + (n < 5 ? " " + t("or more") : ""), f.stars)).join("")}${opt("0", t("Not rated"), f.stars)}</select>
+    <label class="f-note ${f.note ? "on" : ""}"><input type="checkbox" id="f-note" ${f.note ? "checked" : ""}>📝 ${t("With a note")}</label>
+  </div>`;
+}
+function wireFilterBar() {
+  $("#f-status")?.addEventListener("change", (e) => { location.hash = filterHash({ status: e.target.value }); });
+  $("#f-stars")?.addEventListener("change", (e) => { location.hash = filterHash({ stars: e.target.value }); });
+  $("#f-note")?.addEventListener("change", (e) => { location.hash = filterHash({ note: e.target.checked ? "1" : "" }); });
+}
+/* metadata sources */
+const SOURCE_LABELS = { lubimyczytac: "lubimyczytac", openlibrary: "Open Library", googlebooks: "Google Books", hardcover: "Hardcover" };
+function srcOfUrl(url) {
+  url = url || "";
+  if (/lubimyczytac\.pl\//.test(url)) return "lubimyczytac";
+  if (/openlibrary\.org\//.test(url)) return "openlibrary";
+  if (/books\.google\./.test(url)) return "googlebooks";
+  if (/hardcover\.app\//.test(url)) return "hardcover";
+  return "";
+}
+function srcLabel(url) { return SOURCE_LABELS[srcOfUrl(url)] || "lubimyczytac"; }
+function metaSources() { return state.stats?.metadata?.sources || ["lubimyczytac"]; }
+function sourcesText() { return metaSources().map((s) => SOURCE_LABELS[s]).join(", "); }
 function fmtSize(n) { if (!n) return ""; const u = ["B", "KB", "MB", "GB"]; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return `${n.toFixed(i ? 1 : 0)} ${u[i]}`; }
 function fmtSuffix(f) { return f === "kepub" ? ".kepub.epub" : "." + f; }
 function fmtIdx(i) { return i == null ? "" : Number.isInteger(i) ? String(i) : String(i); }
@@ -199,6 +263,7 @@ async function loadSidebar() {
   $("#brand-name").textContent = stats.app_name || "Bookhoard";
   document.title = stats.app_name || "Bookhoard";
   $("#nav-count").textContent = stats.books || "";
+  document.body.classList.toggle("no-downloads", !stats.downloads);
   $("#shelf-list").innerHTML = shelves.length
     ? shelves.map((s) => `<a href="#/shelf/${s.id}" data-shelf="${s.id}">${shelfIcon(s)}${esc(s.name)}<span class="count">${s.count}</span></a>`).join("")
     : `<div class="empty">No shelves yet — make one with ＋</div>`;
@@ -206,6 +271,7 @@ async function loadSidebar() {
   $("#tag-cloud").innerHTML = top.length
     ? top.map((t) => `<a class="chip ${state.filters.tag === t.name ? "active" : ""}" href="${link("library", { tag: t.name })}">${esc(t.name)} <small>${t.count}</small></a>`).join("")
     : `<div class="empty" style="font-size:13px;color:var(--muted);padding:0 4px">Tags appear here as books get them</div>`;
+  loadMyCounts();
   $("#bulk-shelf").innerHTML = `<option value="">Add to shelf…</option>` + shelves.map((s) => `<option value="${s.id}">${esc((s.icon || "") + " " + s.name)}</option>`).join("") + `<option value="new">＋ New shelf…</option>`;
   markActiveNav();
 }
@@ -215,6 +281,9 @@ function markActiveNav() {
   $$(".nav a").forEach((a) => a.classList.toggle("active", navRoute === a.dataset.nav && !state.filters.shelf));
   $$("#tabbar [data-tab]").forEach((a) => a.classList.toggle("active", navRoute === a.dataset.tab && !state.filters.shelf));
   $$(".shelf-list a").forEach((a) => a.classList.toggle("active", r === "shelf" && String(state.filters.shelf) === a.dataset.shelf));
+  const f = state.filters || {}, onlyMine = r === "library" && !f.tag && !f.author && !f.series && !f.nocover && !f.shelf;
+  $$("#my-list a").forEach((a) => a.classList.toggle("active", onlyMine && (a.dataset.my === f.status || (a.dataset.my === "stars" && !f.status && !!f.stars))));
+  if (onlyMine && (f.status || f.stars)) $$(".nav a").forEach((a) => a.classList.remove("active"));
   $("#settings-btn")?.classList.toggle("active", r === "settings");
 }
 
@@ -235,9 +304,13 @@ async function router() {
   closeSidebar();
   clearSelection();
   window.scrollTo({ top: 0 });
+  if ((route === "discover" || route === "downloads") && state.stats && !state.stats.downloads) {
+    $("#view").innerHTML = `<div class="empty-state"><div class="big">⬇</div><h2>${t("Downloads are turned off")}</h2>${t("An admin can turn them on in Settings → Downloads & metadata.")}<br><br><a class="btn" href="#/settings">⚙ ${t("Settings")}</a></div>`;
+    return markActiveNav();
+  }
   if (route === "discover") return renderDiscover(params);
   if (route === "downloads") return renderDownloads();
-  if (route === "settings") return renderSettings();
+  if (route === "settings") return renderSettings(params);
   if (route === "stats") return renderStats(params);
   if (route === "wrapped") return renderWrapped(params);
   if (route === "authors") return renderAuthors();
@@ -246,8 +319,9 @@ async function router() {
   if (route === "book") return renderBookPage(Number(id));
   if (route === "read") return renderReader(Number(id));
   if (route === "shelves") return renderShelves();
-  if (route === "shelf") { state.filters = { shelf: Number(id) }; return renderLibrary(); }
-  state.filters = { tag: params.tag, author: params.author, series: params.series, nocover: params.nocover, all: params.all };
+  const mine = { status: params.status, stars: params.stars, note: params.note };
+  if (route === "shelf") { state.filters = { shelf: Number(id), ...mine }; return renderLibrary(); }
+  state.filters = { tag: params.tag, author: params.author, series: params.series, nocover: params.nocover, all: params.all, ...mine };
   if (params.sort && SORT_OPTIONS.some(([v]) => v === params.sort)) lsSet(`bookhoard-sort-${sortContext()}`, params.sort);
   if (params.q !== undefined) { state.q = params.q; $("#search").value = params.q; }
   return renderLibrary();
@@ -272,8 +346,8 @@ function rowSection(title, books, { seeAll = "", icon = "", currentId = null, id
 /* sorting: remembered separately for the library, series pages and shelves */
 const SORT_OPTIONS = [["added", "Recently added"], ["title", "Title A–Z"], ["title_desc", "Title Z–A"], ["author", "Author (surname)"],
   ["author_first", "Author (first name)"], ["series", "Series and volume"], ["published_desc", "Newest first (publication)"],
-  ["published_asc", "Oldest first (publication)"], ["rating", "Rating"], ["pages", "Longest first"]];
-function isHomeView() { const f = state.filters || {}; return !f.shelf && !f.tag && !f.author && !f.series && !f.nocover && !f.all && !state.q; }
+  ["published_asc", "Oldest first (publication)"], ["rating", "Rating"], ["mine", "My rating"], ["pages", "Longest first"]];
+function isHomeView() { const f = state.filters || {}; return !f.shelf && !f.tag && !f.author && !f.series && !f.nocover && !f.all && !f.status && !f.stars && !f.note && !state.q; }
 function sortContext() { const f = state.filters || {}; return f.series ? "series" : f.shelf ? "shelf" : "library"; }
 function currentSort() {
   const ctx = sortContext();
@@ -302,6 +376,7 @@ function libraryHeader() {
         <div class="sub">${s.description ? esc(s.description) + " · " : ""}<span id="count-label"></span>${currentSort() === "shelf" ? " · drag covers to reorder" : ""}</div>
         ${(s.tags || []).length ? `<div class="sub">🏷 ${esc(t("Automatically: books tagged {0}", s.tags.join(", ")))}</div>` : ""}
         <div class="hero-actions"><button class="btn" id="edit-shelf">Edit shelf</button><a class="btn" href="#/shelves">All shelves</a>${sortSelectHTML()}</div>
+        ${filterBarHTML()}
       </div></div></div>`;
   }
   let title = "Library", crumb = "";
@@ -310,12 +385,15 @@ function libraryHeader() {
   if (f.author) { title = an(f.author); crumb = "Author"; }
   if (f.series) { title = f.series; crumb = "Series"; }
   if (f.nocover) { title = "Books without a cover"; crumb = "Filter"; }
+  if (!crumb && f.status && STATUS[f.status]) { title = t(STATUS[f.status][1]); crumb = t("My books"); }
+  else if (!crumb && f.status === "none") { title = t("No status"); crumb = t("My books"); }
+  else if (!crumb && (f.stars || f.note)) { title = f.note && !f.stars ? t("With a note") : t("My ratings"); crumb = t("My books"); }
   if (state.q && !crumb) { title = `“${state.q}”`; crumb = "Search"; }
   const unmatched = state.stats.unmatched;
   return `<div class="view-head"><div>
       ${crumb ? `<div class="sub" style="margin:0 0 4px">${crumb} · <a href="#/library" style="color:var(--accent);font-weight:600">clear</a></div>` : f.all ? `<div class="sub" style="margin:0 0 4px"><a href="#/library" style="color:var(--accent);font-weight:600">‹ Library</a></div>` : ""}
-      <h1>${esc(title)}</h1><div class="sub" id="count-label"></div></div>
-      <div class="actions">${isHomeView() ? "" : `<button class="btn" id="select-all">☑ ${t("Select all")}</button>` + sortSelectHTML()}${!crumb && state.stats.no_cover ? `<a class="btn admin-only" href="#/library?nocover=1">🖼 ${state.stats.no_cover} without a cover</a>` : ""}${f.author ? `<a class="btn" href="${authorLink(f.author)}">Author page</a>` : ""}${!crumb && unmatched ? `<button class="btn admin-only" id="match-all" title="Look up lubimyczytac.pl metadata for books never matched">✦ Match ${unmatched} with lubimyczytac</button>` : ""}</div></div>`;
+      <h1>${esc(title)}</h1><div class="sub" id="count-label"></div>${isHomeView() ? "" : filterBarHTML()}</div>
+      <div class="actions">${isHomeView() ? "" : `<button class="btn" id="select-all">☑ ${t("Select all")}</button>` + sortSelectHTML()}${!crumb && state.stats.no_cover ? `<a class="btn admin-only" href="#/library?nocover=1">🖼 ${state.stats.no_cover} without a cover</a>` : ""}${f.author ? `<a class="btn" href="${authorLink(f.author)}">Author page</a>` : ""}${!crumb && unmatched ? `<button class="btn admin-only" id="match-all" title="${esc(t("Look up metadata ({0}) for books never matched", sourcesText()))}">✦ ${t("Match {0} books", unmatched)}</button>` : ""}</div></div>`;
 }
 function readingProgress() {
   const out = [];
@@ -413,11 +491,12 @@ async function fillHomeRows() {
 }
 function missingCardHTML(v, author) {
   if (v.pseudonym) author = v.pseudonym;  // search for it under the name it was published as
-  const href = link("discover", state.stats.shelfmark ? { title: v.title, ...(author ? { author } : {}) } : { q: [v.title, author].filter(Boolean).join(" ") });
+  const dl = state.stats.downloads && state.me?.is_admin !== false;
+  const href = !dl ? (v.url || "#") : link("discover", state.stats.shelfmark ? { title: v.title, ...(author ? { author } : {}) } : { q: [v.title, author].filter(Boolean).join(" ") });
   const seriesNote = v.series ? `${v.series}${v.index != null ? " #" + fmtIdx(v.index) : ""}` : "";
-  return `<a class="card missing" href="${href}" target="_blank" rel="noopener" title="${esc(state.stats.shelfmark ? t("Search for it in Shelfmark") : t("Search for it in Discover"))}">
+  return `<a class="card missing" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(!dl ? t("Open on lubimyczytac") : state.stats.shelfmark ? t("Search for it in Shelfmark") : t("Search for it in Discover"))}">
     ${v.index != null ? `<span class="pill series">#${esc(fmtIdx(v.index))}</span>` : ""}
-    <div class="cover">${v.cover_url ? `<img loading="lazy" src="${esc(v.cover_url)}" referrerpolicy="no-referrer" alt="" onload="this.classList.add('loaded')">` : ""}<span class="find">🔎 ${t("Find")}</span></div>
+    <div class="cover">${v.cover_url ? `<img loading="lazy" src="${esc(v.cover_url)}" referrerpolicy="no-referrer" alt="" onload="this.classList.add('loaded')">` : ""}<span class="find">${dl ? "🔎 " + t("Find") : "↗ lubimyczytac"}</span></div>
     <div class="card-title">${esc(v.title)}</div><div class="card-author">${esc(v.pseudonym ? t("as {0}", v.pseudonym) : seriesNote || authorsText(v.authors, ""))}</div></a>`;
 }
 async function renderAuthorMissing(name, refresh = false) {
@@ -510,11 +589,10 @@ async function renderLibrary(append = false) {
     $("#edit-shelf")?.addEventListener("click", () => editShelf(state.shelves.find((s) => s.id === f.shelf)));
     $("#match-all")?.addEventListener("click", matchAll);
     $("#select-all")?.addEventListener("click", selectAll);
-    wireSort();
+    wireSort(); wireFilterBar();
   }
   markActiveNav();
-  const params = new URLSearchParams({ q: state.q, sort: currentSort(), offset: state.offset, limit: PAGE });
-  for (const k of ["tag", "author", "series", "shelf", "nocover"]) if (f[k]) params.set(k, f[k]);
+  const params = listParams(f, new URLSearchParams({ q: state.q, sort: currentSort(), offset: state.offset, limit: PAGE }));
   let data;
   try { data = await api("/api/books?" + params); } catch (e) { view.innerHTML = `<div class="empty-state"><h2>Couldn't load books</h2>${esc(e.message)}</div>`; return; }
   state.books = append ? state.books.concat(data.books) : data.books;
@@ -550,27 +628,33 @@ async function renderLibrary(append = false) {
 }
 function emptyState(f) {
   if (f.shelf) return `<div class="empty-state"><div class="big">🪵</div><h2>This shelf is empty</h2>Drag books onto the shelf in the sidebar, or open a book and tick this shelf.</div>`;
-  if (state.q || f.tag || f.author || f.series) return `<div class="empty-state"><div class="big">🔍</div><h2>Nothing found</h2>Try another search — or <a href="${link("discover", { q: state.q })}">look for it in Discover</a>.</div>`;
-  return `<div class="empty-state"><div class="big">📚</div><h2>Your library is empty</h2>Drop e-book files anywhere on this page, put them in the ingest folder, or <a href="#/discover">discover books</a>.</div>`;
+  if (state.q || f.tag || f.author || f.series || f.status || f.stars || f.note) return `<div class="empty-state"><div class="big">🔍</div><h2>Nothing found</h2>Try another search${state.stats.downloads ? ` — or <a href="${link("discover", { q: state.q })}">look for it in Discover</a>` : ""}.</div>`;
+  return `<div class="empty-state"><div class="big">📚</div><h2>Your library is empty</h2>Drop e-book files anywhere on this page${state.stats.downloads ? `, put them in the ingest folder, or <a href="#/discover">discover books</a>` : " or put them in the ingest folder"}.</div>`;
 }
 function cardHTML(b, { current = false, idx = false } = {}) {
   const sel = state.selected.has(b.id);
   return `<div class="card ${sel ? "selected" : ""} ${current ? "current" : ""}" tabindex="0" draggable="true" data-book="${b.id}">
     ${!idx && b.series ? `<span class="pill series">${esc(b.series_index != null ? "#" + fmtIdx(b.series_index) : "▤")}</span>` : ""}
-    ${b.rating ? `<span class="pill">★ ${b.rating.toFixed(1)}</span>` : ""}
+    ${b.mine?.rating ? `<span class="pill mine" title="${esc(t("My rating"))}">${myStarsText(b.mine.rating)}</span>` : b.rating ? `<span class="pill">★ ${b.rating.toFixed(1)}</span>` : ""}
     <span class="select-box" data-select="${b.id}">${sel ? "✓" : ""}</span>
-    ${idx && b.series_index != null ? coverHTML(b).replace('<div class="cover">', `<div class="cover"><span class="idx">${esc(fmtIdx(b.series_index))}</span>`) : coverHTML(b)}
+    ${markBadge(idx && b.series_index != null ? coverHTML(b).replace('<div class="cover">', `<div class="cover"><span class="idx">${esc(fmtIdx(b.series_index))}</span>`) : coverHTML(b), b)}
     <div class="card-title" title="${esc(b.title)}">${esc(b.title)}</div>
     <div class="card-author">${esc(authorsText(b.authors))}</div>
     ${(b.formats || "").includes(",") ? `<div class="card-fmts">${esc(b.formats.split(",").join(" · ").toUpperCase())}</div>` : ""}
   </div>`;
+}
+function markBadge(html, b) {
+  const s = b.mine?.status;
+  const badges = (STATUS[s] ? `<span class="mark-badge s-${s}" title="${esc(t(STATUS[s][1]))}">${STATUS[s][0]}</span>` : "") +
+    (b.mine?.note ? `<span class="mark-badge note" title="${esc(t("With a note"))}">📝</span>` : "");
+  return badges ? html.replace('<div class="cover">', `<div class="cover"><span class="mark-badges">${badges}</span>`) : html;
 }
 function rowHTML(b) {
   return `<div class="row" data-book="${b.id}" draggable="true">${coverHTML(b)}
     <div><div class="t">${esc(b.title)}</div><div class="m">${esc(seriesLabel(b))}</div></div>
     <div class="m">${esc(authorsText(b.authors, ""))}</div>
     <div class="m hide-m">${esc((b.tags || []).slice(0, 3).join(", "))}</div>
-    <div class="m hide-m">${b.rating ? "★ " + b.rating.toFixed(1) : ""}</div>
+    <div class="m hide-m">${b.mine?.rating ? `<span class="my-stars" title="${esc(t("My rating"))}">${myStarsText(b.mine.rating)}</span>` : b.rating ? "★ " + b.rating.toFixed(1) : ""}${STATUS[b.mine?.status] ? ` <span title="${esc(t(STATUS[b.mine.status][1]))}">${STATUS[b.mine.status][0]}</span>` : ""}</div>
     <div class="fmt">${esc((b.formats || b.format).split(",").join(" · "))}</div></div>`;
 }
 
@@ -583,8 +667,7 @@ function toggleSelect(id) {
 async function selectAll() {
   const btn = $("#select-all");
   if (state.selectedAll) return clearSelection();
-  const f = state.filters, params = new URLSearchParams({ q: state.q });
-  for (const k of ["tag", "author", "series", "shelf", "nocover"]) if (f[k]) params.set(k, f[k]);
+  const f = state.filters, params = listParams(state.filters, new URLSearchParams({ q: state.q }));
   btn.disabled = true;
   try {
     const { ids } = await api("/api/books/ids?" + params);
@@ -834,7 +917,7 @@ async function renderAuthor(name) {
         <div class="hero-actions">
           ${a.bio && a.bio.length > 360 ? `<button class="btn" id="bio-more">Read more</button>` : ""}
           ${a.lc_url ? `<a class="btn" href="${esc(a.lc_url)}" target="_blank" rel="noopener">lubimyczytac ↗</a>` : ""}
-          <a class="btn primary" href="${link("discover", state.stats.shelfmark ? { author: name } : { q: name })}" title="${esc(t("Search for this author's books in Discover"))}">🔎 ${state.stats.shelfmark ? t("Search in Shelfmark") : t("Find more books")}</a>
+          <a class="btn primary dl-only admin-only" href="${link("discover", state.stats.shelfmark ? { author: name } : { q: name })}" title="${esc(t("Search for this author's books in Discover"))}">🔎 ${state.stats.shelfmark ? t("Search in Shelfmark") : t("Find more books")}</a>
           <button class="btn" id="author-refresh">⟳ ${a.status === "ok" ? "Refresh profile" : "Look up profile"}</button>
         </div>
         ${a.status === "nomatch" ? `<div class="sub" style="margin-top:12px">Not found on lubimyczytac.pl.</div>` : ""}
@@ -1086,6 +1169,19 @@ function readingLine(r) {
   const pct = Math.round(r.percentage * 100);
   return `<div class="reading-line"><div class="bar"><div style="width:${pct}%"></div></div>${esc(t("{0}% read", pct))} · ${esc(r.device || "")} · ${esc(when)}</div>`;
 }
+async function saveMine(bookId, json) {
+  const r = await api(`/api/reading/marks/${bookId}`, { method: "PUT", json });
+  loadMyCounts();
+  return r;
+}
+async function loadMyCounts() {
+  try {
+    const c = await api("/api/reading/marks");
+    $("#my-list").innerHTML = Object.keys(STATUS).map((s) => `<a href="${link("library", { status: s })}" data-my="${s}"><span class="shelf-icon">${STATUS[s][0]}</span>${esc(t(STATUS[s][1]))}<span class="count">${c[s] || ""}</span></a>`).join("")
+      + `<a href="${link("library", { stars: "1" })}" data-my="stars"><span class="shelf-icon">★</span>${esc(t("My ratings"))}</a>`;
+    markActiveNav();
+  } catch (e) { /* ignore */ }
+}
 async function renderBookPage(id) {
   markActiveNav();
   $("#view").innerHTML = `<div class="loading"><span class="spinner"></span> Loading…</div>`;
@@ -1095,7 +1191,7 @@ async function renderBookPage(id) {
 function renderBook(b) {
   if (state.route !== "book") { location.hash = `#/book/${b.id}`; return; }
   const view = $("#view");
-  const metaBadge = { matched: "✓ lubimyczytac", manual: "edited", nomatch: "no lubimyczytac match", none: "not matched yet" }[b.meta_status] || "";
+  const metaBadge = { matched: "✓ " + srcLabel(b.lc_url), manual: "edited", nomatch: t("not found"), none: "not matched yet" }[b.meta_status] || "";
   const year = (b.published || "").slice(0, 4);
   const by = (b.authors || []).map((a, i) => `${i === 0 ? '<span class="ava" id="d-ava"></span>' : ""}<a class="link" href="${authorLink(a)}">${esc(an(a))}</a>`).join(", ") || "Unknown author";
   view.innerHTML = `
@@ -1112,11 +1208,14 @@ function renderBook(b) {
           <div class="hero-actions">
             ${(b.files || []).some((f) => ["epub", "kepub", "pdf"].includes(f.format)) ? readLink(b.id, "📖 Read") : ""}
             ${(b.files || []).map((f) => `<a class="btn" href="/download/${b.id}/f/${f.id}/${encodeURIComponent(b.title)}${fmtSuffix(f.format)}">⬇ ${esc(f.format.toUpperCase())}</a>`).join("")}
-            <button class="btn" data-act="finished" title="${esc(b.reading?.finished ? t("Mark as unread") : t("Mark as read"))}">${b.reading?.finished ? "✓ " + t("Finished|status") : "○ " + t("Mark as read")}</button>
-            <button class="btn admin-only" data-act="match">✦ lubimyczytac</button>
+            <button class="btn admin-only" data-act="match" title="${esc(t("Look this book up in: {0}", sourcesText()))}">✦ ${t("Match|metadata")}</button>
             <button class="btn admin-only" data-act="edit">✎ Edit</button>
             <button class="btn admin-only" data-act="cover">🖼 Cover</button>
             <button class="btn admin-only" data-act="delete" title="Delete book" aria-label="Delete book">🗑</button>
+          </div>
+          <div class="mine-bar">
+            <div class="seg" id="my-status" role="group" aria-label="${esc(t("Status"))}">${Object.keys(STATUS).map((s) => `<button type="button" class="${b.mine?.status === s ? "on" : ""}" data-status="${s}">${statusLabel(s)}</button>`).join("")}</div>
+            ${starInputHTML(b.mine?.rating)}
           </div>
           ${readingLine(b.reading)}
         </div>
@@ -1124,6 +1223,8 @@ function renderBook(b) {
     </div>
     <div class="book-body">
       <div>
+        <div class="d-block my-note"><h4>${t("My note")} <small class="hint" id="note-state"></small></h4>
+          <textarea id="my-note" rows="${b.mine?.note ? 4 : 2}" placeholder="${esc(t("Thoughts, quotes, who recommended it… Only you see it."))}">${esc(b.mine?.note || "")}</textarea></div>
         ${b.description ? `<div class="d-block"><h4>About this book</h4><div class="d-desc ${b.description.length > 700 ? "clamped" : ""}" id="d-desc">${esc(b.description)}</div>
           ${b.description.length > 700 ? `<button class="btn small" id="more-desc" style="margin-top:10px">Read more</button>` : ""}</div>` : ""}
         <div class="d-block"><h4>Tags</h4><div class="chips" id="d-tags">
@@ -1142,7 +1243,7 @@ function renderBook(b) {
           ${[["Series", seriesLabel(b)], ["Published", b.published], ["Publisher", b.publisher], ["Translator", b.translator], ["Pages", b.pages],
              ["Language", b.language], ["ISBN", b.isbn], ["Sorted as", b.author_sort], ["Metadata", metaBadge],
              ["Added", new Date(b.added_at * 1000).toLocaleDateString()]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}
-          ${b.lc_url ? `<dt>Source</dt><dd><a href="${esc(b.lc_url)}" target="_blank" rel="noopener" style="color:var(--accent)">lubimyczytac ↗</a></dd>` : ""}
+          ${b.lc_url ? `<dt>Source</dt><dd><a href="${esc(b.lc_url)}" target="_blank" rel="noopener" style="color:var(--accent)">${srcLabel(b.lc_url)} ↗</a></dd>` : ""}
         </dl>
         <h4 style="margin-top:22px">Files</h4>
         <div class="file-list">${(b.files || []).map((f) => `<div class="file-row">
@@ -1203,9 +1304,12 @@ function renderBook(b) {
     if (ut) return saveBook(b.id, { tags: b.tags.filter((x) => x !== ut.dataset.untag) });
     if (t.id === "more-desc") { $("#d-desc").classList.remove("clamped"); t.remove(); return; }
     const act = t.closest("[data-act]")?.dataset.act;
-    if (act === "finished") {
+    const stb = t.closest("[data-status]");
+    if (stb) {
+      const s = stb.dataset.status === b.mine?.status ? "none" : stb.dataset.status;  // clicking the active one clears it
       try {
-        b.reading = await api(`/api/reading/${b.id}`, { method: "PUT", json: { finished: !b.reading?.finished } });
+        const r = await saveMine(b.id, { status: s });
+        b.mine = r; b.reading = r.reading;
         renderBook(b);
       } catch (err) { toast(err.message, true); }
       return;
@@ -1221,6 +1325,21 @@ function renderBook(b) {
       }
     }
   };
+  wireStars($("#my-stars"), async (v) => {
+    try { b.mine = await saveMine(b.id, { rating: v }); } catch (err) { toast(err.message, true); }
+  });
+  const note = $("#my-note");
+  let noteTimer = null;
+  const saveNote = async () => {
+    clearTimeout(noteTimer);
+    const v = note.value.trim();
+    if (v === (b.mine?.note || "")) return;
+    $("#note-state").textContent = t("Saving…");
+    try { b.mine = await saveMine(b.id, { note: v }); $("#note-state").textContent = "✓ " + t("Saved"); }
+    catch (err) { $("#note-state").textContent = ""; toast(err.message, true); }
+  };
+  note.addEventListener("input", () => { clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, 1200); note.rows = Math.max(note.rows, Math.min(14, note.value.split("\n").length + 1)); });
+  note.addEventListener("blur", saveNote);
   $("#add-tag").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.value.trim()) {
       const v = e.target.value.trim();
@@ -1253,7 +1372,7 @@ async function coverDialog(b) {
         ${hasEpub ? `<label class="block-tags cv-embed"><input type="checkbox" id="cv-embed" ${state.stats.write_cover_to_files ? "checked" : ""}> ${t("Also save the new cover in the e-book file (EPUB/KEPUB)")}</label>` : ""}
       </div>
     </div>
-    <div class="field-label">${t("Covers from lubimyczytac, Google Books and Open Library")} <span class="hint">${t("— the size shows how sharp each one is")}</span></div>
+    <div class="field-label">${t("Covers from {0}", [...new Set([...metaSources().filter((s) => s === "lubimyczytac" || s === "hardcover").map((s) => SOURCE_LABELS[s]), "Google Books", "Open Library"])].join(", "))} <span class="hint">${t("— the size shows how sharp each one is")}</span></div>
     <div id="cv-q" class="cv-url"><input id="cv-q-input" value="${esc([b.title, (b.authors || [])[0]].filter(Boolean).join(" "))}"><button type="button" class="btn" id="cv-q-go">Search</button></div>
     <div class="cv-grid" id="cv-grid"><div class="loading"><span class="spinner"></span> Looking for covers…</div></div>
     <div class="modal-actions"><button type="button" class="btn" data-x>Close</button></div>`;
@@ -1326,7 +1445,7 @@ async function coverDialog(b) {
       btn.classList.add("busy");
       const payload = c.source === "lubimyczytac" || !c.source ? { lc_url: c.url, url: c.cover_url, embed: embed() }
         : c.source === "shelfmark" ? { shelfmark_cover: c.cover_url, embed: embed() } : { url: c.cover_url, embed: embed() };
-      try { done(await api(`/api/books/${b.id}/cover`, { method: "POST", json: payload }), savedMsg(c.source === "google" ? "Cover from Google Books" : c.source === "openlibrary" ? "Cover from Open Library" : c.source === "shelfmark" ? "Cover from Anna's Archive" : c.source === "eisbn" ? "Cover from e-ISBN (Biblioteka Narodowa)" : "Cover from lubimyczytac")); }
+      try { done(await api(`/api/books/${b.id}/cover`, { method: "POST", json: payload }), savedMsg(c.source === "google" ? "Cover from Google Books" : c.source === "openlibrary" ? "Cover from Open Library" : c.source === "shelfmark" ? "Cover from Anna's Archive" : c.source === "eisbn" ? "Cover from e-ISBN (Biblioteka Narodowa)" : c.source === "hardcover" ? "Cover from Hardcover" : "Cover from lubimyczytac")); }
       catch (e) { toast(e.message, true); btn.classList.remove("busy"); }
     });
   };
@@ -1464,18 +1583,22 @@ function editBook(b) {
 /* lubimyczytac matching */
 async function matchBook(b, query) {
   const box = $("#d-extra");
-  box.innerHTML = `<div class="d-block"><h4>Match on lubimyczytac.pl</h4>
-    <form id="lc-q" style="display:flex;gap:8px;margin-bottom:12px"><input name="q" style="flex:1" value="${esc(query || [b.title, (b.authors || [])[0]].filter(Boolean).join(" "))}"><button class="btn">Search</button></form>
-    <div id="lc-results"><div class="loading"><span class="spinner"></span> Asking lubimyczytac.pl…</div></div></div>`;
+  const srcs = metaSources();
+  const only = state.matchSource && srcs.includes(state.matchSource) ? state.matchSource : "";
+  box.innerHTML = `<div class="d-block"><h4>${t("Match")} <small class="hint">${esc(only ? SOURCE_LABELS[only] : sourcesText())}</small></h4>
+    <form id="lc-q" style="display:flex;gap:8px;margin-bottom:10px"><input name="q" style="flex:1" value="${esc(query || [b.title, (b.authors || [])[0]].filter(Boolean).join(" "))}"><button class="btn">Search</button></form>
+    ${srcs.length > 1 ? `<div class="chips src-pick" style="margin-bottom:12px">${["", ...srcs].map((s) => `<button type="button" class="chip ${s === only ? "active" : ""}" data-src="${s}">${esc(s ? SOURCE_LABELS[s] : t("All sources"))}</button>`).join("")}</div>` : ""}
+    <div id="lc-results"><div class="loading"><span class="spinner"></span> ${t("Searching {0}…", esc(only ? SOURCE_LABELS[only] : sourcesText()))}</div></div></div>`;
+  $$(".src-pick [data-src]", box).forEach((x) => x.onclick = () => { state.matchSource = x.dataset.src; matchBook(b, $("#lc-q").q.value); });
   box.scrollIntoView({ behavior: "smooth" });
   $("#lc-q").onsubmit = (e) => { e.preventDefault(); matchBook(b, e.target.q.value); };
   let list;
-  try { list = await api(`/api/books/${b.id}/lc/candidates?` + new URLSearchParams({ q: query || "" })); }
+  try { list = await api(`/api/books/${b.id}/lc/candidates?` + new URLSearchParams({ q: query || "", source: only })); }
   catch (e) { $("#lc-results").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   if (!list.length) { $("#lc-results").innerHTML = `<p style="color:var(--muted)">No results. Try a shorter title or the ISBN.</p>`; return; }
   $("#lc-results").innerHTML = `<div class="match-list">${list.map((c, i) => `
     <div class="match" data-i="${i}">${c.cover_url ? `<img src="${esc(c.cover_url)}" alt="" referrerpolicy="no-referrer">` : `<div class="ph"></div>`}
-      <div><div style="font-weight:600">${esc(c.title)}</div><div style="color:var(--muted);font-size:13px">${esc(c.authors.join(", "))}${c.series ? " · " + esc(c.series) : ""}${c.rating ? " · ★ " + c.rating : ""}</div></div>
+      <div><div style="font-weight:600">${esc(c.title)}${c.title_match && c.title_match !== c.title ? ` <span style="color:var(--muted);font-weight:500">(${esc(c.title_match)})</span>` : ""}</div><div style="color:var(--muted);font-size:13px">${srcs.length > 1 ? `<span class="src-badge src-${esc(c.source)}">${esc(c.source_label || SOURCE_LABELS[c.source] || "")}</span> ` : ""}${esc(c.authors.join(", "))}${c.series ? " · " + esc(c.series) : ""}${c.year ? " · " + esc(c.year) : ""}${c.rating ? " · ★ " + c.rating : ""}</div></div>
       <span class="match-acts"><span class="score ${c.score >= 0.8 ? "hi" : ""}">${Math.round(c.score * 100)}%</span>
         <button type="button" class="btn small primary" data-quick="basic" data-i="${i}" title="${esc(t("Replace the title, authors, series and tags with the ones from this edition"))}">✓ ${t("Match")}</button></span></div>`).join("")}</div><div id="lc-preview"></div>`;
   $$("[data-quick]", box).forEach((btn) => btn.onclick = (e) => { e.stopPropagation(); quickMatch(b, list[Number(btn.dataset.i)], btn.dataset.quick, btn); });
@@ -1485,7 +1608,7 @@ async function matchBook(b, query) {
     previewMatch(b, list[Number(m.dataset.i)]);
   });
 }
-/* one click: take the title, authors, series and tags of a lubimyczytac edition (no field-by-field preview) */
+/* one click: take the title, authors, series and tags of a found edition (no field-by-field preview) */
 async function quickMatch(b, cand, mode, btn) {
   const label = btn.innerHTML;
   btn.innerHTML = `<span class="spinner"></span>`; btn.disabled = true;
@@ -1532,7 +1655,7 @@ async function previewMatch(b, cand) {
     $("#apply-lc").innerHTML = `<span class="spinner"></span>`;
     try {
       const nb = await api(`/api/books/${b.id}/lc/apply`, { method: "POST", json: { url: cand.url, meta, fields: chosen, block } });
-      renderBook(nb); refreshCard(nb); loadSidebar(); toast("Metadata applied from lubimyczytac.pl");
+      renderBook(nb); refreshCard(nb); loadSidebar(); toast(t("Metadata applied from {0}", srcLabel(cand.url)));
     } catch (e) { toast(e.message, true); }
   };
 }
@@ -1554,7 +1677,7 @@ async function manageTags() {
       </div>
       <button type="button" class="btn primary small" id="ng-remove" style="margin-top:10px">Remove selected tags</button></div>` : ""}
     <p>Click a tag to edit its name — fix typos, capital letters, or type an existing tag to merge them. 🗑 removes it from all books.</p>
-    <button type="button" class="btn" id="tags-sync-shortcut">⟳ Refresh from lubimyczytac.pl…</button>
+    <button type="button" class="btn" id="tags-sync-shortcut">⟳ ${t("Refresh tags and covers…")}</button>
     ${tags.some((tg) => tg.name !== capFirst(tg.name)) ? `<button type="button" class="btn small" id="tags-cap">Aa ${t("Capitalise all tags")}</button>` : ""}
     <div class="tag-admin">${tags.length ? tags.map((tg) => `<div><input class="tag-edit notranslate" value="${esc(tg.name)}" data-old="${esc(tg.name)}" aria-label="${esc(t("Tag name"))}" spellcheck="false"><small>${tg.count}</small>
       ${tg.name !== capFirst(tg.name) ? `<button type="button" class="icon-btn" data-cap="${esc(tg.name)}" title="${esc(t("Capitalise"))}">Aa</button>` : `<i class="cap-sp"></i>`}
@@ -1611,7 +1734,8 @@ function tagSyncDialog(bookIds) {
   const scope = bookIds ? `the ${bookIds.length} selected book${bookIds.length === 1 ? "" : "s"}` : `all ${state.stats.books} books`;
   body.onsubmit = (e) => e.preventDefault();
   body.onkeydown = null;
-  body.innerHTML = `<h2>Refresh from lubimyczytac.pl</h2>
+  body.innerHTML = `<h2>${t("Refresh metadata")}</h2>
+    <p class="hint" style="margin-top:-4px">${esc(t("Sources: {0}", sourcesText()))}</p>
     <p>Look up ${scope} on lubimyczytac.pl and update:</p>
     <div class="opt-group">
       <label class="opt"><input type="checkbox" name="tags" checked><span><b>Tags</b> — categories from lubimyczytac</span></label>
@@ -1850,7 +1974,7 @@ function renderDiscover(params = {}) {
       await api("/api/downloads", { method: "POST", json: { link: input.value.trim() } });
       input.value = "";
       toast("Queued — watch it on the Downloads page");
-      pollDownloads();
+      api("/api/stats").then((s) => { if (s.downloads) pollDownloads(); }).catch(() => {});
     } catch (err) { toast(err.message, true); }
   };
   if (params.q) aaSearch({ q: params.q, lang, ext, source });
@@ -2240,18 +2364,39 @@ function selectHTML(id, opts, cur) { return `<select id="${id}">${opts.map(([v, 
 const LANG_NAMES = () => ({ "": t("Any language"), pl: t("Polish"), en: t("English"), de: t("German"), fr: t("French"), es: t("Spanish"), ru: t("Russian"), uk: t("Ukrainian") });
 const EXT_NAMES = () => ({ "": t("Any format"), epub: "EPUB", mobi: "MOBI", azw3: "AZW3", fb2: "FB2", pdf: "PDF" });
 
-async function renderSettings() {
+const SETTINGS_CATS = [
+  ["account", "👤", "Account", false], ["appearance", "🎨", "Appearance", false], ["reader", "📖", "Reader", false],
+  ["metadata", "✦", "Metadata", true], ["library", "🗂", "Files and authors", true], ["koreader", "📚", "KOReader / OPDS", true],
+  ["downloads", "⬇", "Downloads", true], ["users", "👥", "Users", true], ["maintenance", "🛠", "Backup and tools", true],
+];
+function showSettingsCat(cat) {
+  const allowed = SETTINGS_CATS.filter(([, , , admin]) => !admin || state.me?.is_admin !== false).map(([c]) => c);
+  if (!allowed.includes(cat)) cat = allowed[0];
+  $$(".settings [data-cat]").forEach((el) => { el.hidden = el.dataset.cat !== cat; });
+  $$(".set-nav [data-go-cat]").forEach((a) => a.classList.toggle("active", a.dataset.goCat === cat));
+  const on = $(".set-nav a.active");
+  if (on && window.matchMedia("(max-width: 900px)").matches) on.scrollIntoView({ inline: "center", block: "nearest" });
+  try { sessionStorage.setItem("bookhoard-settings-cat", cat); } catch (e) { /* ignore */ }
+  history.replaceState(null, "", `#/settings?c=${cat}`);
+}
+async function renderSettings(params = {}) {
   markActiveNav();
   const s = state.stats || {};
   const accent = lsGet("bookhoard-accent", "coral");
   const custom = lsGet("bookhoard-accent-custom", "#0a84ff");
   const theme = document.documentElement.dataset.theme || "auto";
   const rp = readerPrefs();
+  const navItem = ([c, ic, label, admin]) => `<a href="#/settings?c=${c}" data-go-cat="${c}" class="${admin ? "admin-only" : ""}"><i>${ic}</i>${esc(t(label))}</a>`;
   $("#view").innerHTML = `<div class="view-head"><div><h1>${t("Settings")}</h1><div class="sub">${t("Appearance, home page and reader settings are saved in this browser. Server settings apply to everyone.")}</div></div></div>
+  <div class="settings-layout">
+  <nav class="set-nav" aria-label="${esc(t("Settings"))}">
+    <div class="set-nav-group">${t("You")}</div>${SETTINGS_CATS.filter((x) => !x[3]).map(navItem).join("")}
+    <div class="set-nav-group admin-only">${t("Server – for everyone")}</div>${SETTINGS_CATS.filter((x) => x[3]).map(navItem).join("")}
+  </nav>
   <div class="settings">
-    <section class="set-card" id="set-account"><h2>${t("Account & KOReader sync")}</h2><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card" id="set-account" data-cat="account"><h2>${t("Account & KOReader sync")}</h2><div class="loading"><span class="spinner"></span></div></section>
 
-    <section class="set-card"><h2>${t("App on your phone")}</h2><div class="sub">${t("Bookhoard can be installed like an app: its own icon on the home screen, full screen, without the browser bar.")}</div>
+    <section class="set-card" data-cat="account"><h2>${t("App on your phone")}</h2><div class="sub">${t("Bookhoard can be installed like an app: its own icon on the home screen, full screen, without the browser bar.")}</div>
       ${isStandalone() ? `<div class="notice">✓ ${t("You're using the installed app.")}</div>` : `
       <div class="set-tools"><button class="btn primary" id="set-install" ${state.installPrompt ? "" : "hidden"}>📲 ${t("Install Bookhoard")}</button></div>
       <ul class="install-help">
@@ -2262,7 +2407,7 @@ async function renderSettings() {
       ${location.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(location.hostname) ? `<div class="hint">⚠ ${t("Full installation (offline page, faster loading) needs HTTPS – e.g. through Tailscale or a reverse proxy. Over plain http:// you can still add it to the home screen.")}</div>` : ""}`}
     </section>
 
-    <section class="set-card"><h2>${t("Appearance")}</h2><div class="sub">${t("Theme, colours and layout.")}</div>
+    <section class="set-card" data-cat="appearance"><h2>${t("Appearance")}</h2><div class="sub">${t("Theme, colours and layout.")}</div>
       ${setRow(t("Language"), "", segmented("set-lang", [["pl", "Polski"], ["en", "English"]], LANG).replace('class="theme-switch"', 'class="theme-switch notranslate"'))}
       ${setRow(t("Theme"), "", segmented("set-theme", [["light", "☀ " + t("Light")], ["auto", t("Auto"), t("Follow the system")], ["dark", "☾ " + t("Dark")]], theme))}
       ${setRow(t("Accent colour"), t("Buttons, links, badges and highlights."), `<div class="swatches" id="set-accent">${ACCENTS.map((a) => `<button class="swatch ${a.id === accent ? "active" : ""}" data-accent="${a.id}" title="${t(a.name)}" aria-label="${t(a.name)}" style="--c1:${a.l};--c2:${a.l2}"></button>`).join("")}
@@ -2272,15 +2417,15 @@ async function renderSettings() {
       ${setRow(t("Preview"), "", `<div class="set-preview"><button class="btn primary">${t("Primary")}</button><button class="btn">${t("Button")}</button><span style="background:var(--accent-soft);color:var(--accent);padding:4px 10px;border-radius:99px;font-size:13px;font-weight:600">fantasy</span><a href="#/settings" style="color:var(--accent);font-weight:600">${t("Link")}</a></div>`)}
     </section>
 
-    <section class="set-card"><h2>${t("Home page")}</h2><div class="sub">${t("Which rows the home page shows, and in what order. Shelves are in the side menu.")}</div>
+    <section class="set-card" data-cat="appearance"><h2>${t("Home page")}</h2><div class="sub">${t("Which rows the home page shows, and in what order. Shelves are in the side menu.")}</div>
       <div id="set-home" class="home-rows-list"></div>
     </section>
 
-    <section class="set-card"><h2>${t("Library")}</h2><div class="sub">${t("How books and authors are shown.")}</div>
+    <section class="set-card" data-cat="appearance"><h2>${t("Library")}</h2><div class="sub">${t("How books and authors are shown.")}</div>
       ${setRow(t("Author names"), t("Everywhere in the app and in sorting labels."), segmented("set-names", [["first", t("First Last")], ["surname", t("Last, First")]], state.nameOrder))}
     </section>
 
-    <section class="set-card"><h2>${t("Reader")}</h2><div class="sub">${t("Defaults for the book preview. You can also change them while reading (Aa).")}</div>
+    <section class="set-card" data-cat="reader"><h2>${t("Reader")}</h2><div class="sub">${t("Defaults for the book preview. You can also change them while reading (Aa).")}</div>
       ${setRow(t("Open in a new tab"), t("The “Read” button opens the book in its own browser tab."), toggleHTML("set-r-newtab", readerNewTab()))}
       ${setRow(t("Theme"), "", segmented("set-r-theme", [["light", t("Light")], ["sepia", t("Sepia")], ["dark", t("Dark")]], rp.theme))}
       ${setRow(t("Font"), "", selectHTML("set-r-font", [["serif", t("Serif")], ["book", t("Book (Palatino)")], ["sans", t("Sans-serif")], ["mono", t("Monospace")]], rp.font))}
@@ -2290,19 +2435,23 @@ async function renderSettings() {
       ${setRow(t("Justify text"), "", toggleHTML("set-r-justify", rp.justify))}
     </section>
 
-    <section class="set-card admin-only" id="set-server"><h2>${t("Downloads & metadata")}</h2><div class="sub">${t("Server settings – saved for everyone. Values set here override the Unraid template.")}</div><div class="loading"><span class="spinner"></span></div></section>
-    <section class="set-card admin-only" id="set-opds"><h2>${t("KOReader / OPDS")}</h2><div class="sub">${t("What your e-reader sees in the catalog.")}</div><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only server" id="set-meta" data-cat="metadata"><h2>${t("Metadata sources")}</h2><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only server" id="set-tags" data-cat="metadata"><h2>${t("Tags")}</h2><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only server" id="set-files" data-cat="library"><h2>${t("Files and covers")}</h2><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only server" id="set-authors" data-cat="library"><h2>${t("Authors and series")}</h2><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only server" id="set-downloads" data-cat="downloads"><h2>${t("Downloads")}</h2><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only server" data-cat="koreader" id="set-opds"><h2>${t("KOReader / OPDS")}</h2><div class="sub">${t("What your e-reader sees in the catalog.")}</div><div class="loading"><span class="spinner"></span></div></section>
 
-    <section class="set-card admin-only" id="set-users"><h2>${t("Users")}</h2><div class="sub">${t("Everyone has their own shelves, reading progress and statistics. Only admins can change books and settings.")}</div><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only" id="set-users" data-cat="users"><h2>${t("Users")}</h2><div class="sub">${t("Everyone has their own shelves, reading progress and statistics. Only admins can change books and settings.")}</div><div class="loading"><span class="spinner"></span></div></section>
 
-    <section class="set-card admin-only"><h2>${t("Backup")}</h2><div class="sub">${t("Database, covers and author photos – shelves, tags, metadata and settings. E-book files are not included.")}</div>
+    <section class="set-card admin-only" data-cat="maintenance"><h2>${t("Backup")}</h2><div class="sub">${t("Database, covers and author photos – shelves, tags, metadata and settings. E-book files are not included.")}</div>
       <div class="set-tools">
         <a class="btn primary" href="/api/backup" download>⬇ ${t("Download backup")}</a>
         <label class="btn">⬆ ${t("Restore from backup…")}<input type="file" id="set-restore" accept=".zip,application/zip" hidden></label>
       </div>
     </section>
 
-    <section class="set-card admin-only"><h2>${t("Tools")}</h2><div class="sub">${t("Maintenance and devices.")}</div>
+    <section class="set-card admin-only" data-cat="maintenance"><h2>${t("Tools")}</h2><div class="sub">${t("Maintenance and devices.")}</div>
       <div class="set-tools">
         <button class="btn" id="set-koreader">📖 ${t("Connect KOReader")}</button>
         <button class="btn" id="set-sync">⟳ ${t("Refresh tags / covers")}</button>
@@ -2312,14 +2461,21 @@ async function renderSettings() {
       </div>
     </section>
 
-    <section class="set-card admin-only"><h2>${t("Server")}</h2><div class="sub">${t("Logins, keys and folders are set in the container (Unraid: Docker → Bookhoard → Edit).")}</div>
+    <section class="set-card admin-only" data-cat="maintenance"><h2>${t("Server")}</h2><div class="sub">${t("Logins, keys and folders are set in the container (Unraid: Docker → Bookhoard → Edit).")}</div>
       <dl class="set-info">
         <dt>${t("Library")}</dt><dd>${esc(t("{0} books · {1} authors · {2} files · {3} GB", s.books ?? 0, s.authors ?? 0, s.files ?? 0, ((s.bytes || 0) / 1073741824).toFixed(2)))}</dd>
         <dt>${t("Downloads via")}</dt><dd>${s.shelfmark ? `Shelfmark · <span id="set-sm-state" style="color:var(--muted)">${t("checking…")}</span>` : t("Anna's Archive / LibGen (built in)")}</dd>
         <dt>${t("Anna's Archive key")}</dt><dd>${s.aa_api_key ? t("set") : t("not set")}</dd>
       </dl>
     </section>
-  </div>`;
+  </div></div>`;
+  let startCat = params.c;
+  try { startCat = startCat || sessionStorage.getItem("bookhoard-settings-cat"); } catch (e) { /* ignore */ }
+  showSettingsCat(startCat || "account");
+  $(".set-nav").onclick = (e) => {
+    const a = e.target.closest("[data-go-cat]"); if (!a) return;
+    e.preventDefault(); showSettingsCat(a.dataset.goCat); window.scrollTo({ top: 0 });
+  };
 
   // appearance
   wireSegmented("set-lang", (l) => { if (l !== LANG) setLang(l); });
@@ -2678,32 +2834,61 @@ async function renderUsers() {
 async function renderServerSettings(stats) {
   let cfg;
   try { cfg = await api("/api/settings"); }
-  catch (e) { $("#set-server .loading") && ($("#set-server .loading").outerHTML = `<div class="notice">${esc(e.message)}</div>`); return; }
-  if (!$("#set-server")) return;
+  catch (e) { $$(".set-card.server .loading").forEach((l) => { l.outerHTML = `<div class="notice">${esc(e.message)}</div>`; }); return; }
+  if (!$("#set-meta")) return;
   const def = (k, shown) => cfg[k].overridden ? `<button class="link-btn" data-reset="${k}" title="${t("Back to the value from the template")}">${t("reset to {0}", shown ?? String(cfg[k].default))}</button>` : "";
   const shelfOpts = [["0", t("— none —")], ...cfg.DOWNLOAD_SHELF.shelves.map((x) => [String(x.id), x.name])];
   const langs = LANG_NAMES(), exts = EXT_NAMES();
   const yes = (v) => (v ? t("on") : t("off"));
-  $("#set-server").innerHTML = `<h2>${t("Downloads & metadata")}</h2><div class="sub">${t("Server settings – saved for everyone. Values set here override the Unraid template.")}</div>
-    ${setRow(t("Put downloaded books on a shelf"), t("Books from Discover / Shelfmark and the ingest folder.") + " " + def("DOWNLOAD_SHELF", t("none")), selectHTML("sv-DOWNLOAD_SHELF", shelfOpts, cfg.DOWNLOAD_SHELF.value))}
-    ${setRow(t("Match new books on lubimyczytac.pl"), t("Fetch metadata and covers automatically after import.") + " " + def("LC_AUTO_METADATA", yes(cfg.LC_AUTO_METADATA.default)), toggleHTML("sv-LC_AUTO_METADATA", cfg.LC_AUTO_METADATA.value))}
-    ${setRow(t("Match confidence"), t("How sure an automatic match must be (higher = fewer, safer matches).") + " " + def("LC_MIN_SCORE"), `<div class="range"><input type="range" id="sv-LC_MIN_SCORE" min="0.5" max="0.95" step="0.01" value="${cfg.LC_MIN_SCORE.value}"><span id="sv-LC_MIN_SCORE-v">${Number(cfg.LC_MIN_SCORE.value).toFixed(2)}</span></div>`)}
+  const SRC_ALL = ["lubimyczytac", "openlibrary", "googlebooks", "hardcover"];
+  const chosen = String(cfg.METADATA_SOURCES.value || "").split(",").filter(Boolean);
+  const srcOrder = [...chosen, ...SRC_ALL.filter((s) => !chosen.includes(s))];
+  const SRC_DESC = {
+    lubimyczytac: t("Polish books: the best Polish descriptions, cycles and genres."),
+    openlibrary: t("Free, worldwide, many languages – uses the edition in your language when there is one."),
+    googlebooks: t("Good descriptions and covers, no series. Without an API key Google's shared daily limit often runs out."),
+    hardcover: t("Very good English metadata with series. Needs an API token; slower (60 requests a minute)."),
+  };
+  const secretRow = (k, label, hint, extra = "") => setRow(label, hint + `<div class="hint" id="st-${k}">${cfg[k].set ? "✓ " + t("Saved") + (cfg[k].from_env && !cfg[k].overridden ? " " + t("(from the template)") : "") : ""}</div>`,
+    `<div class="hc-token"><input type="password" id="sec-${k}" autocomplete="off" spellcheck="false" placeholder="${esc(cfg[k].set ? "••••••••" : t("Paste it here"))}">
+      ${extra}<button type="button" class="btn small primary" data-sec-save="${k}">${t("Save")}</button>
+      ${cfg[k].overridden ? `<button type="button" class="btn small danger" data-sec-clear="${k}">${t("Remove")}</button>` : ""}</div>`);
+  const metaLangs = { pl: t("Polish"), en: t("English"), de: t("German"), fr: t("French"), es: t("Spanish"), it: t("Italian"), cs: t("Czech"),
+    uk: t("Ukrainian"), ru: t("Russian"), nl: t("Dutch"), pt: t("Portuguese"), sv: t("Swedish") };
+  const card = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+  card("#set-meta", `<h2>${t("Metadata sources")}</h2><div class="sub">${t("Where titles, authors, descriptions, series, genres and covers come from. Saved for everyone.")}</div>
+    <div class="set-row src-row"><div class="lbl">${t("Sources and their order")}<small>${t("Tick the sources to use and put them in order with the arrows. A book is looked up in the first one; if it isn't found there, in the next one.")} ${def("METADATA_SOURCES", cfg.METADATA_SOURCES.default)}</small></div>
+      <ol class="src-list" id="src-list">${srcOrder.map((s) => `<li data-s="${s}" class="${chosen.includes(s) ? "on" : ""}">
+        <label><input type="checkbox" ${chosen.includes(s) ? "checked" : ""}><span><b>${esc(SOURCE_LABELS[s])}</b><small>${esc(SRC_DESC[s])}</small></span></label>
+        <span class="src-move"><button type="button" class="icon-btn" data-up aria-label="${esc(t("Up"))}">↑</button><button type="button" class="icon-btn" data-down aria-label="${esc(t("Down"))}">↓</button></span></li>`).join("")}</ol></div>
+    ${setRow(t("Fill gaps from the other sources"), t("When the first source lacks something (description, cover, ISBN, pages, genres…), ask the next ones for just that.") + " " + def("METADATA_FILL_GAPS", yes(cfg.METADATA_FILL_GAPS.default)), toggleHTML("sv-METADATA_FILL_GAPS", cfg.METADATA_FILL_GAPS.value))}
+    ${setRow(t("Language of editions and genres"), t("Open Library, Google Books and Hardcover use the edition in this language when there is one. Polish = genres as on lubimyczytac; other languages = English genre names.") + " " + def("METADATA_LANGUAGE", metaLangs[cfg.METADATA_LANGUAGE.default]), selectHTML("sv-METADATA_LANGUAGE", Object.entries(metaLangs), cfg.METADATA_LANGUAGE.value))}
+    ${secretRow("GOOGLE_BOOKS_API_KEY", t("Google Books API key"), t("Optional, free (Google Cloud console → Books API → credentials). Without it Google often answers “daily limit reached”."))}
+    ${secretRow("HARDCOVER_TOKEN", t("Hardcover API token"), t("hardcover.app → Settings → API. Needed for Hardcover."), `<button type="button" class="btn small" id="hc-test">${t("Test")}</button>`)}
+    ${setRow(t("Match new books automatically"), t("Fetch metadata and covers automatically after import.") + " " + def("LC_AUTO_METADATA", yes(cfg.LC_AUTO_METADATA.default)), toggleHTML("sv-LC_AUTO_METADATA", cfg.LC_AUTO_METADATA.value))}
+    ${setRow(t("Match confidence"), t("How sure an automatic match must be (higher = fewer, safer matches).") + " " + def("LC_MIN_SCORE"), `<div class="range"><input type="range" id="sv-LC_MIN_SCORE" min="0.5" max="0.95" step="0.01" value="${cfg.LC_MIN_SCORE.value}"><span id="sv-LC_MIN_SCORE-v">${Number(cfg.LC_MIN_SCORE.value).toFixed(2)}</span></div>`)}`);
+  card("#set-tags", `<h2>${t("Tags")}</h2><div class="sub">${t("Which tags books get from the metadata sources and from their files.")}</div>
     ${setRow(t("Genre tags only"), t("Keep only genres (fantasy, kryminał…) from lubimyczytac and from files. Tags you type are always kept.") + " " + def("GENRE_TAGS_ONLY", yes(cfg.GENRE_TAGS_ONLY.default)), toggleHTML("sv-GENRE_TAGS_ONLY", cfg.GENRE_TAGS_ONLY.value))}
     ${setRow(t("Tags from lubimyczytac"), def("LC_TAG_SOURCE"), selectHTML("sv-LC_TAG_SOURCE", [["categories", t("Categories (genres)")], ["all", t("Categories + readers' tags")]], cfg.LC_TAG_SOURCE.value))}
     ${setRow(t("Extra genres"), t("More tags to treat as genres, comma-separated.") + " " + def("EXTRA_GENRES", "–"), `<input id="sv-EXTRA_GENRES" value="${esc(cfg.EXTRA_GENRES.value)}" placeholder="cyberpunk, post-apo">`)}
     ${setRow(t("Capitalise new tags"), t("Tags from lubimyczytac start with a capital letter (fantasy → Fantasy). Existing spellings in your library always win.") + " " + def("TAG_CAPITALIZE", yes(cfg.TAG_CAPITALIZE.default)), toggleHTML("sv-TAG_CAPITALIZE", cfg.TAG_CAPITALIZE.value))}
-    ${setRow(t("Never add these tags"), t("Tags you crossed out in a lubimyczytac refresh, comma-separated. Remove a tag here to allow it again.") + " " + def("BLOCKED_TAGS", "–"), `<input id="sv-BLOCKED_TAGS" value="${esc(cfg.BLOCKED_TAGS.value)}" placeholder="${esc(t("e.g. śledztwo, Warszawa"))}">`)}
+    ${setRow(t("Never add these tags"), t("Tags you crossed out in a lubimyczytac refresh, comma-separated. Remove a tag here to allow it again.") + " " + def("BLOCKED_TAGS", "–"), `<input id="sv-BLOCKED_TAGS" value="${esc(cfg.BLOCKED_TAGS.value)}" placeholder="${esc(t("e.g. śledztwo, Warszawa"))}">`)}`);
+  card("#set-files", `<h2>${t("Files and covers")}</h2><div class="sub">${t("What Bookhoard writes into your e-book files, and how it finds covers.")}</div>
     ${setRow(t("Write metadata into EPUB files"), t("Off: Bookhoard keeps metadata in its database and your files stay untouched.") + " " + def("WRITE_EPUB_METADATA", yes(cfg.WRITE_EPUB_METADATA.default)), toggleHTML("sv-WRITE_EPUB_METADATA", cfg.WRITE_EPUB_METADATA.value))}
+    ${setRow(t("Save covers in e-book files"), t("When you change a cover (or lubimyczytac brings one), it is also written into the EPUB/KEPUB, so KOReader and the Kobo show it.") + " " + def("WRITE_COVER_TO_FILES", yes(cfg.WRITE_COVER_TO_FILES.default)), toggleHTML("sv-WRITE_COVER_TO_FILES", cfg.WRITE_COVER_TO_FILES.value))}
+    ${setRow(t("Look for sharper covers"), t("When lubimyczytac brings a cover (max 352×500), also check Google Books and Open Library for the same ISBN and keep the sharpest.") + " " + def("HIRES_COVERS", yes(cfg.HIRES_COVERS.default)), toggleHTML("sv-HIRES_COVERS", cfg.HIRES_COVERS.value))}
+    ${setRow(t("Check the ingest folder every"), def("SCAN_INTERVAL", cfg.SCAN_INTERVAL.default + " s"), `<div class="range"><input type="number" id="sv-SCAN_INTERVAL" min="5" max="3600" value="${cfg.SCAN_INTERVAL.value}" style="width:90px"> <span>${t("seconds")}</span></div>`)}`);
+  card("#set-authors", `<h2>${t("Authors and series")}</h2><div class="sub">${t("Author portraits and the books you don't have yet (from lubimyczytac).")}</div>
+    ${setRow(t("Find author photos automatically"), t("In the background, look up a portrait and bio for every author: lubimyczytac first, then Wikidata/Wikimedia Commons and Open Library.") + " " + def("AUTO_AUTHOR_PHOTOS", yes(cfg.AUTO_AUTHOR_PHOTOS.default)), toggleHTML("sv-AUTO_AUTHOR_PHOTOS", cfg.AUTO_AUTHOR_PHOTOS.value))}
     ${setRow(t("Show missing volumes in series"), t("Series pages list the volumes you don't have (from lubimyczytac); click one to search for it.") + " " + def("SHOW_MISSING_VOLUMES", yes(cfg.SHOW_MISSING_VOLUMES.default)), toggleHTML("sv-SHOW_MISSING_VOLUMES", cfg.SHOW_MISSING_VOLUMES.value))}
     ${setRow(t("Show missing books on author pages"), t("Author pages list the author's books you don't have (from lubimyczytac); click one to search for it.") + " " + def("SHOW_MISSING_AUTHOR_BOOKS", yes(cfg.SHOW_MISSING_AUTHOR_BOOKS.default)), toggleHTML("sv-SHOW_MISSING_AUTHOR_BOOKS", cfg.SHOW_MISSING_AUTHOR_BOOKS.value))}
-    ${setRow(t("Polish books only"), t("Missing books leave out English and other foreign-language editions listed on lubimyczytac.") + " " + def("MISSING_POLISH_ONLY", yes(cfg.MISSING_POLISH_ONLY.default)), toggleHTML("sv-MISSING_POLISH_ONLY", cfg.MISSING_POLISH_ONLY.value))}
-    ${setRow(t("Find author photos automatically"), t("In the background, look up a portrait and bio for every author: lubimyczytac first, then Wikidata/Wikimedia Commons and Open Library.") + " " + def("AUTO_AUTHOR_PHOTOS", yes(cfg.AUTO_AUTHOR_PHOTOS.default)), toggleHTML("sv-AUTO_AUTHOR_PHOTOS", cfg.AUTO_AUTHOR_PHOTOS.value))}
-    ${setRow(t("Look for sharper covers"), t("When lubimyczytac brings a cover (max 352×500), also check Google Books and Open Library for the same ISBN and keep the sharpest.") + " " + def("HIRES_COVERS", yes(cfg.HIRES_COVERS.default)), toggleHTML("sv-HIRES_COVERS", cfg.HIRES_COVERS.value))}
-    ${setRow(t("Save covers in e-book files"), t("When you change a cover (or lubimyczytac brings one), it is also written into the EPUB/KEPUB, so KOReader and the Kobo show it.") + " " + def("WRITE_COVER_TO_FILES", yes(cfg.WRITE_COVER_TO_FILES.default)), toggleHTML("sv-WRITE_COVER_TO_FILES", cfg.WRITE_COVER_TO_FILES.value))}
+    ${setRow(t("Polish books only"), t("Missing books leave out English and other foreign-language editions listed on lubimyczytac.") + " " + def("MISSING_POLISH_ONLY", yes(cfg.MISSING_POLISH_ONLY.default)), toggleHTML("sv-MISSING_POLISH_ONLY", cfg.MISSING_POLISH_ONLY.value))}`);
+  card("#set-downloads", `<h2>${t("Downloads")}</h2><div class="sub">${t("Searching and downloading books in Discover.")}</div>
+    ${setRow(t("Downloads (Anna's Archive, LibGen, Shelfmark)"), t("Off by default. When on, admins can search those sites in Discover and download books into the library. You are responsible for only downloading books you're allowed to.") + " " + def("DOWNLOADS_ENABLED", yes(cfg.DOWNLOADS_ENABLED.default)), toggleHTML("sv-DOWNLOADS_ENABLED", cfg.DOWNLOADS_ENABLED.value))}
+    ${setRow(t("Put downloaded books on a shelf"), t("Books from Discover / Shelfmark and the ingest folder.") + " " + def("DOWNLOAD_SHELF", t("none")), selectHTML("sv-DOWNLOAD_SHELF", shelfOpts, cfg.DOWNLOAD_SHELF.value))}
     ${setRow(t("Discover: default language"), def("AA_DEFAULT_LANG", langs[cfg.AA_DEFAULT_LANG.default]), selectHTML("sv-AA_DEFAULT_LANG", cfg.AA_DEFAULT_LANG.choices.map((v) => [v, langs[v] || v]), cfg.AA_DEFAULT_LANG.value))}
     ${setRow(t("Discover: default format"), def("AA_DEFAULT_EXT", exts[cfg.AA_DEFAULT_EXT.default]), selectHTML("sv-AA_DEFAULT_EXT", cfg.AA_DEFAULT_EXT.choices.map((v) => [v, exts[v] || v]), cfg.AA_DEFAULT_EXT.value))}
-    ${stats.shelfmark ? "" : setRow(t("Discover: search in"), def("SEARCH_SOURCE"), selectHTML("sv-SEARCH_SOURCE", [["auto", t("Auto (Anna's Archive, then LibGen)")], ["libgen", "LibGen"], ["annas", "Anna's Archive"]], cfg.SEARCH_SOURCE.value))}
-    ${setRow(t("Check the ingest folder every"), def("SCAN_INTERVAL", cfg.SCAN_INTERVAL.default + " s"), `<div class="range"><input type="number" id="sv-SCAN_INTERVAL" min="5" max="3600" value="${cfg.SCAN_INTERVAL.value}" style="width:90px"> <span>${t("seconds")}</span></div>`)}`;
+    ${stats.shelfmark ? "" : setRow(t("Discover: search in"), def("SEARCH_SOURCE"), selectHTML("sv-SEARCH_SOURCE", [["auto", t("Auto (Anna's Archive, then LibGen)")], ["libgen", "LibGen"], ["annas", "Anna's Archive"]], cfg.SEARCH_SOURCE.value))}`);
   $("#set-opds").innerHTML = `<h2>${t("KOReader / OPDS")}</h2><div class="sub">${t("What your e-reader sees in the catalog.")}</div>
     ${setRow(t("When a book has EPUB and KEPUB"), t("KEPUB is the Kobo-optimised format.") + " " + def("OPDS_FORMAT"), selectHTML("sv-OPDS_FORMAT", [["both", t("Offer both")], ["kepub", t("Offer only KEPUB")], ["epub", t("Offer only EPUB")]], cfg.OPDS_FORMAT.value))}
     ${setRow(t("Books per page"), def("OPDS_PAGE_SIZE"), selectHTML("sv-OPDS_PAGE_SIZE", [10, 20, 30, 50, 100, 200].map((n) => [n, n]), cfg.OPDS_PAGE_SIZE.value))}
@@ -2715,7 +2900,7 @@ async function renderServerSettings(stats) {
     $("#kepub-retry")?.addEventListener("click", async () => { await api("/api/kepub", { method: "POST", json: { retry_failed: true } }); toast(t("Queued again")); renderServerSettings(state.stats); });
   }).catch(() => {});
   const save = async (k, v) => {
-    try { await api("/api/settings", { method: "PUT", json: { [k]: v } }); toast(t("Saved")); state.stats = await api("/api/stats"); renderServerSettings(state.stats); }
+    try { await api("/api/settings", { method: "PUT", json: { [k]: v } }); toast(t("Saved")); state.stats = await api("/api/stats"); renderServerSettings(state.stats); if (k === "DOWNLOADS_ENABLED") loadSidebar(); }
     catch (e) { toast(e.message, true); renderServerSettings(stats); }
   };
   for (const k of Object.keys(cfg)) {
@@ -2726,6 +2911,42 @@ async function renderServerSettings(stats) {
     } else if (el.type === "checkbox") el.onchange = () => save(k, el.checked);
     else el.onchange = () => save(k, el.value);
   }
+  // metadata sources: tick + order
+  const saveSources = () => {
+    const v = $$("#src-list li").filter((li) => $("input", li).checked).map((li) => li.dataset.s);
+    if (!v.length) { toast(t("Choose at least one source"), true); renderServerSettings(stats); return; }
+    if (v.includes("hardcover") && !cfg.HARDCOVER_TOKEN.set) { toast(t("Save your Hardcover API token first"), true); $("#sec-HARDCOVER_TOKEN")?.focus(); renderServerSettings(stats); return; }
+    save("METADATA_SOURCES", v.join(","));
+  };
+  $$("#src-list li").forEach((li) => {
+    $("input", li).onchange = saveSources;
+    $("[data-up]", li).onclick = () => { if (li.previousElementSibling) { li.parentNode.insertBefore(li, li.previousElementSibling); saveSources(); } };
+    $("[data-down]", li).onclick = () => { if (li.nextElementSibling) { li.parentNode.insertBefore(li.nextElementSibling, li); saveSources(); } };
+  });
+  $$("[data-sec-save]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.secSave, v = $(`#sec-${k}`).value.trim();
+    if (!v) { $(`#sec-${k}`).focus(); return; }
+    save(k, v);
+  });
+  $$("[data-sec-clear]").forEach((b) => b.onclick = async () => {
+    const k = b.dataset.secClear;
+    try {
+      if (cfg[k].from_env) await api(`/api/settings?key=${k}`, { method: "DELETE" });
+      else {
+        const json = { [k]: "" };
+        if (k === "HARDCOVER_TOKEN" && chosen.includes("hardcover")) json.METADATA_SOURCES = chosen.filter((s) => s !== "hardcover").join(",") || "lubimyczytac";
+        await api("/api/settings", { method: "PUT", json });
+      }
+      toast(t("Saved")); state.stats = await api("/api/stats"); renderServerSettings(state.stats);
+    } catch (err) { toast(err.message, true); }
+  });
+  $$("[id^=sec-]").forEach((inp) => inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $(`[data-sec-save="${inp.id.slice(4)}"]`).click(); } }));
+  $("#hc-test")?.addEventListener("click", async (e) => {
+    const st = $("#st-HARDCOVER_TOKEN"); e.target.disabled = true; st.innerHTML = `<span class="spinner"></span>`;
+    try { const r = await api("/api/settings/hardcover-test", { method: "POST", json: { token: $("#sec-HARDCOVER_TOKEN").value.trim() } }); st.textContent = "✓ " + t("Connected as {0}", r.user || "?"); }
+    catch (err) { st.innerHTML = `<span class="err">✕ ${esc(err.message)}</span>`; }
+    e.target.disabled = false;
+  });
   $$("[data-reset]").forEach((b) => b.onclick = async () => {
     try { await api(`/api/settings?key=${b.dataset.reset}`, { method: "DELETE" }); toast(t("Saved")); state.stats = await api("/api/stats"); renderServerSettings(state.stats); }
     catch (e) { toast(e.message, true); }
@@ -2792,6 +3013,16 @@ function init() {
 
   // bulk actions
   $("#bulk-clear").onclick = clearSelection;
+  $("#bulk-status").onchange = async (e) => {
+    const s = e.target.value; e.target.value = "";
+    if (!s) return;
+    try {
+      const r = await api("/api/reading/marks", { method: "PUT", json: { book_ids: [...state.selected], status: s } });
+      toast(t("Status set for {0}", r.updated));
+      clearSelection(); loadMyCounts();
+      if (["library", "shelf"].includes(state.route) && !isHomeView()) renderLibrary();
+    } catch (err) { toast(err.message, true); }
+  };
   $("#bulk-shelf").onchange = async (e) => {
     let sid = e.target.value; e.target.value = "";
     if (!sid) return;

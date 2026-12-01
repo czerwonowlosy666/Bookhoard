@@ -145,6 +145,9 @@ def update(user_id: int, book_id: int, percentage: float, source: str = "web", d
     if abs(delta) > 0.0005:
         db.execute("INSERT INTO reading_events (user_id, book_id, percentage, delta, at, device) VALUES (?, ?, ?, ?, ?, ?)",
                    (user_id, book_id, pct, delta, at, device))
+    from . import marks
+    marks.on_progress(user_id, book_id, started=delta > 0.0005,
+                      finished=bool(finished_at) and not (old or {}).get("finished_at"))
     return get(user_id, book_id)
 
 
@@ -153,6 +156,9 @@ def set_finished(user_id: int, book_id: int, finished: bool) -> dict | None:
         r = update(user_id, book_id, 1.0, source="manual")
         return r
     db.execute("UPDATE reading SET finished_at = NULL WHERE user_id = ? AND book_id = ?", (user_id, book_id))
+    from . import marks
+    if marks.get(user_id, book_id)["status"] == "read":
+        marks.update(user_id, book_id, status=None)  # back to following the progress
     return get(user_id, book_id)
 
 

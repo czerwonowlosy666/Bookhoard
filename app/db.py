@@ -454,8 +454,30 @@ SORTS = {
 def search_books(q: str = "", author: str | None = None, series: str | None = None,
                  tag: str | None = None, sort: str = "added", limit: int = 60,
                  offset: int = 0, shelf: int | None = None,
-                 no_cover: bool = False) -> tuple[list[dict], int]:
+                 no_cover: bool = False, user_id: int | None = None, status: str | None = None,
+                 stars: str | None = None, note: bool = False) -> tuple[list[dict], int]:
+    """status / stars / note filter on the user's own marks (see marks.py); stars = minimum
+    whole stars ("1"…"5") or "0" for books not rated yet."""
     where, params = [], []
+    if user_id is not None and status:
+        from .marks import status_sql
+        if status == "none":
+            where.append(f"COALESCE({status_sql()}, '') = ''")
+        else:
+            where.append(f"{status_sql()} = ?")
+        params += [user_id, user_id] + ([] if status == "none" else [status])
+    mine = "(SELECT ub.rating FROM user_books ub WHERE ub.user_id = ? AND ub.book_id = books.id)"
+    if user_id is not None and stars not in (None, ""):
+        if str(stars) == "0":
+            where.append(f"{mine} IS NULL")
+            params.append(user_id)
+        else:
+            where.append(f"{mine} >= ?")
+            params += [user_id, int(stars) * 2]
+    if user_id is not None and note:
+        where.append("EXISTS (SELECT 1 FROM user_books ub WHERE ub.user_id = ? AND ub.book_id = books.id "
+                     "AND ub.note IS NOT NULL AND ub.note != '')")
+        params.append(user_id)
     if no_cover:
         where.append("(cover IS NULL OR cover = '')")
     if shelf is not None:
@@ -483,6 +505,9 @@ def search_books(q: str = "", author: str | None = None, series: str | None = No
         order = ("(SELECT position FROM shelf_books sb WHERE sb.book_id = books.id "
                  "AND sb.shelf_id = ?) ASC, added_at DESC")
         params_order = [shelf]
+    elif sort == "mine" and user_id is not None:
+        order = f"COALESCE({mine}, 0) DESC, COALESCE(rating, 0) DESC, COALESCE(sort_title, title) COLLATE PL ASC"
+        params_order = [user_id]
     else:
         order = SORTS.get(sort, SORTS["added"])
         params_order = []

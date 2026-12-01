@@ -21,12 +21,24 @@ class Config:
     LIBRARY_DIR = Path(os.environ.get("LIBRARY_DIR", "/books"))
     INGEST_DIR = Path(os.environ.get("INGEST_DIR", "/ingest"))
 
-    # Basic auth for UI, API and OPDS. Leave APP_PASSWORD empty to disable auth (LAN only!).
+    # First admin. Leave APP_PASSWORD empty and the first visit asks you to create the admin account.
     APP_USER = os.environ.get("APP_USER", "admin")
     APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+    # true = no login at all, everyone is the admin (only behind your own auth proxy / trusted LAN!)
+    OPEN_ACCESS = _bool("OPEN_ACCESS", False)
+    # downloading from Anna's Archive / LibGen / Shelfmark – off until you turn it on (Settings)
+    DOWNLOADS_ENABLED = _bool("DOWNLOADS_ENABLED", False)
 
     SCAN_INTERVAL = int(os.environ.get("SCAN_INTERVAL", "30"))
     ALLOWED_FORMATS = _list("ALLOWED_FORMATS", "epub,kepub,mobi,azw3,fb2,pdf,djvu,cbz,txt")
+
+    # book metadata: sources in order (the first that finds the book wins, later ones fill gaps)
+    METADATA_SOURCES = os.environ.get("METADATA_SOURCES", "lubimyczytac,openlibrary").strip().lower()
+    METADATA_FILL_GAPS = _bool("METADATA_FILL_GAPS", True)
+    # preferred edition language (pl = Polish editions + lubimyczytac genre tags; others = English genre tags)
+    METADATA_LANGUAGE = os.environ.get("METADATA_LANGUAGE", "pl").strip().lower()
+    GOOGLE_BOOKS_API_KEY = os.environ.get("GOOGLE_BOOKS_API_KEY", "").strip()  # optional, more requests per day
+    HARDCOVER_TOKEN = os.environ.get("HARDCOVER_TOKEN", "").strip()  # hardcover.app → Settings → API
 
     # lubimyczytac.pl
     LC_AUTO_METADATA = _bool("LC_AUTO_METADATA", True)  # match new imports automatically

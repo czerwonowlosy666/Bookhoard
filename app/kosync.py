@@ -17,7 +17,13 @@ bp = Blueprint("kosync", __name__, url_prefix="/kosync")
 
 
 def _user():
-    return users.check_kosync(request.headers.get("x-auth-user", ""), request.headers.get("x-auth-key", ""))
+    name = request.headers.get("x-auth-user", "")
+    ip = request.remote_addr or "?"
+    if users.locked_out(ip, name):
+        return None
+    u = users.check_kosync(name, request.headers.get("x-auth-key", ""))
+    users.note_attempt(ip, name, ok=bool(u))
+    return u
 
 
 def _unauthorized():

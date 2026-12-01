@@ -2,14 +2,19 @@
 
 The first admin comes from APP_USER / APP_PASSWORD (as before), so existing setups keep working:
 that pair is always accepted for that user, also by OPDS (Basic auth) and KOReader sync.
-With no password anywhere (APP_PASSWORD empty and no user with a password) Bookhoard stays open
-like before, and everyone acts as the first admin.
+With no password anywhere (APP_PASSWORD empty and no user with a password) the first visit shows a
+setup page that names the admin account and sets its password. OPEN_ACCESS=true skips all of that
+(no login, everyone acts as the first admin – only behind your own auth proxy).
+
+Failed logins are counted per IP address and user name: 10 failures in 15 minutes lock that pair
+out for the rest of the 15 minutes (the web login, OPDS/Basic auth and KOReader sync).
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
 import secrets
+import threading
 import time
 
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -80,6 +85,60 @@ def auth_required() -> bool:
     return bool(config.APP_PASSWORD) or bool(db.query("SELECT 1 FROM users WHERE password_hash IS NOT NULL LIMIT 1"))
 
 
+def needs_setup() -> bool:
+    return not config.OPEN_ACCESS and not auth_required()
+
+
+def setup_admin(username: str, password: str) -> dict:
+    """First run: the first admin gets a name and a password."""
+    username = (username or "").strip()
+    if not username or len(username) > 60 or any(c in username for c in ":/\\"):
+        raise ValueError("Pick a user name (no : / \\).")
+    if len(password or "") < 8:
+        raise ValueError("The password needs at least 8 characters.")
+    first = first_admin()
+    other = by_name(username)
+    if other and other["id"] != first["id"]:
+        raise ValueError("That user name is taken.")
+    db.execute("UPDATE users SET username = ?, is_admin = 1 WHERE id = ?", (username, first["id"]))
+    set_password(first["id"], password)
+    return by_id(first["id"])
+
+
+# ------------------------------------------------------------------ failed-login limit
+
+MAX_FAILS = 10
+WINDOW = 15 * 60
+_fails: dict[tuple[str, str], list[float]] = {}
+_fails_lock = threading.Lock()
+
+
+def _key(ip: str, username: str) -> tuple[str, str]:
+    return (ip or "?", (username or "").strip().lower())
+
+
+def locked_out(ip: str, username: str) -> bool:
+    now = time.time()
+    with _fails_lock:
+        times = [t for t in _fails.get(_key(ip, username), []) if now - t < WINDOW]
+        if times:
+            _fails[_key(ip, username)] = times
+        else:
+            _fails.pop(_key(ip, username), None)
+        return len(times) >= MAX_FAILS
+
+
+def note_attempt(ip: str, username: str, ok: bool) -> None:
+    with _fails_lock:
+        if ok:
+            _fails.pop(_key(ip, username), None)
+            return
+        if len(_fails) > 10000:  # someone spraying names: forget the oldest
+            for k in sorted(_fails, key=lambda k: _fails[k][-1])[:5000]:
+                _fails.pop(k, None)
+        _fails.setdefault(_key(ip, username), []).append(time.time())
+
+
 def set_password(uid: int, password: str) -> None:
     if len(password or "") < 4:
         raise ValueError("The password needs at least 4 characters.")
@@ -120,7 +179,7 @@ def delete(uid: int) -> None:
     if u["is_admin"] and db.query("SELECT COUNT(*) FROM users WHERE is_admin = 1")[0][0] <= 1:
         raise ValueError("There must be at least one admin.")
     db.execute("DELETE FROM shelves WHERE user_id = ?", (uid,))
-    for t in ("reading", "reading_events", "kosync_progress"):
+    for t in ("reading", "reading_events", "kosync_progress", "user_books"):
         db.execute(f"DELETE FROM {t} WHERE user_id = ?", (uid,))
     db.execute("DELETE FROM users WHERE id = ?", (uid,))
 
