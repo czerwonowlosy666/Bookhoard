@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="pl" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bookhoard</title>
+<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<script>
+  try {
+    var d = document.documentElement, ls = localStorage;
+    d.dataset.theme = ls.getItem("bookhoard-theme") || "auto";
+    d.dataset.dark = ls.getItem("bookhoard-dark") || "black";
+    var v = JSON.parse(ls.getItem("bookhoard-accent-vars") || "{}");
+    for (var k in v) d.style.setProperty(k, v[k]);
+  } catch (e) {}
+</script>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  body { min-height: 100vh; display: grid; place-items: center; background: var(--bg); }
+  .login { width: min(380px, calc(100vw - 32px)); background: var(--panel, var(--bg)); border: 1px solid var(--line);
+           border-radius: 22px; padding: 34px 30px 28px; box-shadow: 0 20px 60px rgba(0,0,0,.12); }
+  .login .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; font-size: 24px; font-weight: 800; letter-spacing: -.02em; }
+  .login .brand img { width: 48px; height: 48px; border-radius: 12px; }
+  .login label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 6px; }
+  .login input { width: 100%; box-sizing: border-box; }
+  .login .btn { width: 100%; justify-content: center; margin-top: 22px; padding: 12px; font-size: 15px; }
+  .login .err { color: #d93a3a; font-size: 13.5px; min-height: 20px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<form class="login" id="f">
+  <div class="brand"><img src="/static/logo-mark.png" alt=""> Bookhoard</div>
+  <label for="u" id="lu">Użytkownik</label>
+  <input id="u" name="username" autocomplete="username" autocapitalize="none" required autofocus>
+  <label for="p" id="lp">Hasło</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required>
+  <button class="btn primary" id="go">Zaloguj się</button>
+  <div class="err" id="err"></div>
+</form>
+<script>
+  var en = (localStorage.getItem("bookhoard-lang") || (navigator.language || "pl")).slice(0, 2) !== "pl";
+  if (en) {
+    document.documentElement.lang = "en";
+    document.getElementById("lu").textContent = "User name";
+    document.getElementById("lp").textContent = "Password";
+    document.getElementById("go").textContent = "Log in";
+  }
+  document.getElementById("f").onsubmit = async function (e) {
+    e.preventDefault();
+    var err = document.getElementById("err"); err.textContent = "";
+    var btn = document.getElementById("go"); btn.disabled = true;
+    try {
+      var r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value }) });
+      if (r.ok) {
+        var next = new URLSearchParams(location.search).get("next") || "/";
+        location.href = next.startsWith("/") && !next.startsWith("//") ? next : "/";
+        return;
+      }
+      err.textContent = en ? "Wrong user name or password." : "Nieprawidłowy użytkownik lub hasło.";
+    } catch (x) { err.textContent = String(x); }
+    btn.disabled = false;
+  };
+</script>
+</body>
+</html>

@@ -1,5 +1,4 @@
 """Flask application: auth, JSON API for the web UI, file/cover serving."""
-import hmac
 import io
 import logging
 import os
@@ -7,10 +6,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from flask import Blueprint, Flask, Response, abort, jsonify, request, send_file, send_from_directory
+from urllib.parse import quote
+
+from flask import Blueprint, Flask, Response, abort, g, jsonify, redirect, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
-from . import annas, author_books, authors, backup, covers, pseudonyms, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
+from . import annas, author_books, authors, backup, covers, pseudonyms, reading, users, kepub, duplicates, kosync, series, settings, shelfmark, db, ebookmeta, libgen, library, lubimyczytac, opds, repair, tagsync
 from .config import config
 
 log = logging.getLogger("bookhoard")
@@ -20,21 +21,127 @@ STATIC = Path(__file__).parent / "static"
 
 # ------------------------------------------------------------------ auth
 
-def _authorized() -> bool:
-    if not config.APP_PASSWORD:
-        return True
+SESSION_COOKIE = "bookhoard_session"
+PUBLIC = ("/healthz", "/manifest.webmanifest", "/favicon.ico", "/login", "/api/login")
+# what a non-admin may change; everything else that isn't a read is for admins
+USER_WRITES = ("/api/shelves", "/api/reading", "/api/me", "/api/logout")
+ADMIN_READS = ("/api/settings", "/api/backup", "/api/users", "/api/maintenance", "/api/shelfmark", "/api/ingest",
+               "/api/downloads", "/api/duplicates", "/api/kepub")
+
+
+def current_user() -> dict:
+    return g.user
+
+
+def uid() -> int:
+    return g.user["id"]
+
+
+def _resolve_user() -> dict | None:
+    if not users.auth_required():
+        return users.first_admin()  # open mode (no passwords anywhere): like before
+    u = users.from_session(request.cookies.get(SESSION_COOKIE))
+    if u:
+        return u
     auth = request.authorization
-    return bool(auth) and hmac.compare_digest(auth.username or "", config.APP_USER) and \
-        hmac.compare_digest(auth.password or "", config.APP_PASSWORD)
+    if auth and auth.username:
+        return users.check(auth.username, auth.password or "")
+    return None
 
 
 def _require_auth():
-    if request.path in ("/healthz", "/manifest.webmanifest", "/favicon.ico") or request.path.startswith("/static/"):
+    p = request.path
+    if p.startswith("/kosync/"):
+        return None  # KOReader sync has its own headers (x-auth-user / x-auth-key)
+    if p in PUBLIC or p.startswith("/static/"):
+        g.user = None
         return None
-    if not _authorized():
-        return Response("Authentication required", 401,
+    u = _resolve_user()
+    if not u:
+        if p.startswith("/api/") and request.headers.get("X-Bookhoard") == "1":
+            return jsonify({"error": "Not logged in", "login": True}), 401  # the web app shows its login page
+        if request.method == "GET" and "text/html" in request.headers.get("Accept", "") and not p.startswith("/opds"):
+            return redirect("/login?next=" + quote(request.full_path.rstrip("?")))
+        return Response("Authentication required", 401,  # OPDS readers, scripts: Basic auth
                         {"WWW-Authenticate": f'Basic realm="{config.APP_NAME}", charset="UTF-8"'})
+    g.user = u
+    if not u["is_admin"]:
+        write = request.method not in ("GET", "HEAD", "OPTIONS")
+        if (write and not p.startswith(USER_WRITES)) or (not write and p.startswith(ADMIN_READS)):
+            return jsonify({"error": "Only an admin can do that."}), 403
     return None
+
+
+@api.post("/api/login")
+def login():
+    d = request.get_json(silent=True) or request.form
+    u = users.check(d.get("username", ""), d.get("password", ""))
+    if not u:
+        time.sleep(0.6)  # slow down guessing
+        return jsonify({"error": "Wrong user name or password."}), 401
+    resp = jsonify({"user": users.public(u)})
+    resp.set_cookie(SESSION_COOKIE, users.new_session(u["id"]), max_age=users.SESSION_DAYS * 86400,
+                    httponly=True, samesite="Lax", secure=request.is_secure)
+    return resp
+
+
+@api.post("/api/logout")
+def logout():
+    users.end_session(request.cookies.get(SESSION_COOKIE))
+    resp = jsonify({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
+
+
+@api.get("/api/me")
+def me():
+    return jsonify({**users.public(g.user), "auth": users.auth_required()})
+
+
+@api.put("/api/me/password")
+def my_password():
+    d = request.get_json(force=True) or {}
+    if users.auth_required() and not users.check(g.user["username"], d.get("current", "")):
+        return jsonify({"error": "The current password is wrong."}), 400
+    try:
+        users.set_password(uid(), d.get("password", ""))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True})
+
+
+@api.get("/api/users")
+def users_list():
+    return jsonify(users.listing())
+
+
+@api.post("/api/users")
+def users_create():
+    d = request.get_json(force=True) or {}
+    try:
+        return jsonify(users.create(d.get("username", ""), d.get("password", ""), bool(d.get("is_admin"))))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@api.patch("/api/users/<int:user_id>")
+def users_update(user_id: int):
+    d = request.get_json(force=True) or {}
+    try:
+        return jsonify(users.update(user_id, d.get("is_admin"), d.get("password") or None))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@api.delete("/api/users/<int:user_id>")
+def users_delete(user_id: int):
+    if user_id == uid():
+        return jsonify({"error": "You can't delete yourself."}), 400
+    try:
+        users.delete(user_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True})
 
 
 # ------------------------------------------------------------------ helpers
@@ -47,7 +154,8 @@ def _book_or_404(book_id: int) -> dict:
 
 
 def _with_shelves(b: dict) -> dict:
-    b["shelves"] = db.shelves_for_book(b["id"])
+    b["shelves"] = db.shelves_for_book(b["id"], uid())
+    b["reading"] = reading.get(uid(), b["id"])
     b["files"] = [{k: f[k] for k in ("id", "format", "size", "file_path")} for f in db.list_files(b["id"])]
     return b
 
@@ -199,7 +307,7 @@ def list_books():
     books, total = db.search_books(
         q=a.get("q", "").strip(), author=a.get("author") or None, series=a.get("series") or None,
         tag=a.get("tag") or None, sort=a.get("sort", "added"),
-        shelf=a.get("shelf", type=int), limit=min(a.get("limit", 60, type=int), 500),
+        shelf=_own_shelf_id(a.get("shelf", type=int)), limit=min(a.get("limit", 60, type=int), 500),
         offset=a.get("offset", 0, type=int), no_cover=a.get("nocover") == "1")
     for b in books:
         b.pop("description", None)
@@ -212,7 +320,7 @@ def list_book_ids():
     a = request.args
     books, _ = db.search_books(
         q=a.get("q", "").strip(), author=a.get("author") or None, series=a.get("series") or None,
-        tag=a.get("tag") or None, shelf=a.get("shelf", type=int), limit=1_000_000,
+        tag=a.get("tag") or None, shelf=_own_shelf_id(a.get("shelf", type=int)), limit=1_000_000,
         no_cover=a.get("nocover") == "1")
     return jsonify({"ids": [b["id"] for b in books]})
 
@@ -568,11 +676,14 @@ def remove_format(book_id: int, file_id: int):
 @api.post("/api/books/merge")
 def merge_selected():
     """Merge hand-picked books into one entry (the one with the best metadata is kept)."""
-    ids = [int(x) for x in (request.get_json(force=True) or {}).get("book_ids", [])]
+    d = request.get_json(force=True) or {}
+    ids = [int(x) for x in d.get("book_ids", [])]
     books = [b for b in (db.get_book(i) for i in ids) if b]
     if len(books) < 2:
         return jsonify({"error": "Select at least two books to merge."}), 400
     books.sort(key=library._keeper_rank)
+    if d.get("keep"):  # the user picked the entry to keep
+        books.sort(key=lambda b: b["id"] != int(d["keep"]))
     for other in books[1:]:
         library.merge_books(books[0]["id"], other["id"])
     keeper = db.get_book(books[0]["id"])
@@ -916,9 +1027,19 @@ def lc_match_all():
 
 # ------------------------------------------------------------------ shelves
 
+def _own_shelf_id(shelf_id: int | None) -> int | None:
+    """A shelf filter may only name the user's own shelf."""
+    if shelf_id is None:
+        return None
+    s = db.get_shelf(shelf_id)
+    if not s or s.get("user_id") != uid():
+        abort(404)
+    return shelf_id
+
+
 @api.get("/api/shelves")
 def shelves():
-    return jsonify(db.list_shelves())
+    return jsonify(db.list_shelves(uid()))
 
 
 @api.post("/api/shelves")
@@ -927,9 +1048,9 @@ def create_shelf():
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"error": "name required"}), 400
-    if db.query("SELECT 1 FROM shelves WHERE name = ?", (name,)):
+    if db.query("SELECT 1 FROM shelves WHERE name = ? AND user_id = ?", (name, uid())):
         return jsonify({"error": "a shelf with this name already exists"}), 409
-    sid = db.create_shelf(name, data.get("description", ""), data.get("color", ""), data.get("icon", ""))
+    sid = db.create_shelf(name, data.get("description", ""), data.get("color", ""), data.get("icon", ""), uid())
     if data.get("tags"):
         db.update_shelf(sid, tags=data["tags"])
     return jsonify(db.get_shelf(sid))
@@ -937,8 +1058,7 @@ def create_shelf():
 
 @api.patch("/api/shelves/<int:shelf_id>")
 def edit_shelf(shelf_id: int):
-    if not db.get_shelf(shelf_id):
-        abort(404)
+    _own_shelf_id(shelf_id)
     data = request.get_json(force=True) or {}
     if "order" in data:
         db.reorder_shelf(shelf_id, [int(x) for x in data.pop("order")])
@@ -948,14 +1068,14 @@ def edit_shelf(shelf_id: int):
 
 @api.delete("/api/shelves/<int:shelf_id>")
 def del_shelf(shelf_id: int):
+    _own_shelf_id(shelf_id)
     db.delete_shelf(shelf_id)
     return jsonify({"ok": True})
 
 
 @api.post("/api/shelves/<int:shelf_id>/books")
 def shelf_add(shelf_id: int):
-    if not db.get_shelf(shelf_id):
-        abort(404)
+    _own_shelf_id(shelf_id)
     data = request.get_json(force=True) or {}
     for bid in data.get("book_ids", []):
         db.add_to_shelf(shelf_id, int(bid))
@@ -964,8 +1084,88 @@ def shelf_add(shelf_id: int):
 
 @api.delete("/api/shelves/<int:shelf_id>/books/<int:book_id>")
 def shelf_remove(shelf_id: int, book_id: int):
+    _own_shelf_id(shelf_id)
     db.remove_from_shelf(shelf_id, book_id)
     return jsonify({"ok": True})
+
+
+# ------------------------------------------------------------------ reading progress & statistics
+
+def _reading_books(rows: list[dict]) -> list[dict]:
+    out = []
+    for r in rows:
+        b = db.get_book(r["book_id"])
+        if b:
+            b.pop("description", None)
+            out.append({**b, "reading": {"percentage": r["percentage"], "updated_at": r["updated_at"],
+                                         "device": r.get("device")}})
+    return out
+
+
+@api.get("/api/reading")
+def reading_list():
+    return jsonify({"in_progress": _reading_books(reading.in_progress(uid(), request.args.get("limit", 30, type=int))),
+                    "finished": sorted(reading.finished_ids(uid()))})
+
+
+@api.put("/api/reading/<int:book_id>")
+def reading_put(book_id: int):
+    d = request.get_json(force=True) or {}
+    if "finished" in d:
+        r = reading.set_finished(uid(), book_id, bool(d["finished"]))
+    else:
+        try:
+            pct = float(d.get("percentage"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "percentage (0–1) required"}), 400
+        r = reading.update(uid(), book_id, pct, source="web", device=d.get("device") or "Bookhoard")
+    return jsonify(r or {})
+
+
+@api.delete("/api/reading")
+def reading_clear():
+    ids = request.args.get("books")
+    reading.clear(uid(), [int(x) for x in ids.split(",")] if ids else None)
+    return jsonify({"ok": True})
+
+
+@api.get("/api/reading/stats")
+def reading_stats():
+    return jsonify(reading.stats(uid(), request.args.get("year", type=int)))
+
+
+@api.put("/api/reading/goal")
+def reading_goal():
+    d = request.get_json(force=True) or {}
+    reading.set_goal(uid(), int(d.get("year") or time.localtime().tm_year), int(d.get("books") or 0))
+    return jsonify(reading.stats(uid(), int(d.get("year") or time.localtime().tm_year)))
+
+
+# ------------------------------------------------------------------ duplicates & KEPUB
+
+@api.get("/api/duplicates")
+def duplicates_find():
+    return jsonify(duplicates.find())
+
+
+@api.post("/api/duplicates/ignore")
+def duplicates_ignore():
+    duplicates.ignore([int(x) for x in (request.get_json(force=True) or {}).get("book_ids") or []])
+    return jsonify({"ok": True})
+
+
+@api.get("/api/kepub")
+def kepub_status():
+    return jsonify(kepub.status())
+
+
+@api.post("/api/kepub")
+def kepub_queue():
+    d = request.get_json(force=True) or {}
+    if d.get("retry_failed"):
+        db.execute("UPDATE kepub_queue SET error = NULL, queued_at = 0")
+    n = kepub.enqueue([int(x) for x in d.get("book_ids") or []])
+    return jsonify({**kepub.status(), "added": n})
 
 
 # ------------------------------------------------------------------ Anna's Archive
@@ -1055,11 +1255,22 @@ def create_app(start_background: bool = True) -> Flask:
     config.ensure_dirs()
     db.conn()
     settings.load()
+    reading.init()
+    kepub.init()
+    duplicates.init()
+    users.init()
     app = Flask(__name__, static_folder=str(STATIC), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024 * 1024
     app.before_request(_require_auth)
     app.register_blueprint(api)
     app.register_blueprint(opds.bp)
+    app.register_blueprint(kosync.bp)
+
+    @app.get("/login")
+    def login_page():
+        if not users.auth_required():
+            return redirect("/")
+        return send_from_directory(STATIC, "login.html")
 
     @app.errorhandler(Exception)
     def on_error(e):
@@ -1129,4 +1340,5 @@ def create_app(start_background: bool = True) -> Flask:
         library.start_watcher()
         annas.start_worker()
         authors.start_auto()
+        reading.start_backfill()
     return app

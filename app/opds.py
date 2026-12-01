@@ -3,7 +3,7 @@ import datetime as dt
 from urllib.parse import quote
 from xml.sax.saxutils import escape, quoteattr
 
-from flask import Blueprint, Response, request, url_for
+from flask import Blueprint, Response, abort, g, request, url_for
 
 from . import db
 from .config import config
@@ -228,11 +228,13 @@ def tag():
 def shelves():
     entries = [_nav_entry(f"shelf:{s['id']}", s["name"], url_for("opds.shelf", shelf_id=s["id"]),
                           s.get("description") or f"{s['count']} books")
-               for s in db.list_shelves()]
+               for s in db.list_shelves(g.user["id"])]
     return _feed("shelves", "Bookshelves", NAV, entries)
 
 
 @bp.route("/shelf/<int:shelf_id>")
 def shelf(shelf_id: int):
     s = db.get_shelf(shelf_id)
+    if not s or s.get("user_id") != g.user["id"]:
+        abort(404)
     return _book_feed(f"shelf:{shelf_id}", s["name"] if s else "Shelf", shelf=shelf_id)

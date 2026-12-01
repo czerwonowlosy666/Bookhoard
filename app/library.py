@@ -338,6 +338,9 @@ def import_file(src: Path, move: bool = True, md5: str | None = None,
         write_back(db.get_book(book_id))  # give the new file the book's (matched) metadata
     elif config.LC_AUTO_METADATA:
         threading.Thread(target=auto_match, args=(book_id,), daemon=True).start()
+    if fmt == "epub" and config.AUTO_KEPUB:
+        from . import kepub
+        kepub.enqueue([book_id])  # converted by the background loop (after the metadata match)
     return book_id
 
 
@@ -373,6 +376,13 @@ def merge_books(keeper_id: int, other_id: int) -> None:
                   "SELECT shelf_id, ?, position, added_at FROM shelf_books WHERE book_id = ?",
                   (keeper_id, other_id))
         c.execute("UPDATE downloads SET book_id = ? WHERE book_id = ?", (keeper_id, other_id))
+        for t in ("file_digests",):  # KOReader still finds the book by the merged files
+            c.execute(f"UPDATE {t} SET book_id = ? WHERE book_id = ?", (keeper_id, other_id))
+        # reading progress: keep the further one per user
+        c.execute("INSERT OR IGNORE INTO reading (user_id, book_id, percentage, device, source, updated_at, started_at, "
+                  "finished_at) SELECT user_id, ?, percentage, device, source, updated_at, started_at, finished_at "
+                  "FROM reading WHERE book_id = ?", (keeper_id, other_id))
+        c.execute("UPDATE reading_events SET book_id = ? WHERE book_id = ?", (keeper_id, other_id))
         c.execute("DELETE FROM books WHERE id = ?", (other_id,))
         c.commit()
     cover_file(other_id).unlink(missing_ok=True)
@@ -662,6 +672,12 @@ def start_watcher() -> None:
                 scan_ingest_once()
             except Exception:
                 log.exception("ingest scan failed")
+            try:
+                from . import kepub, reading
+                kepub.convert_pending()           # KEPUB for new EPUBs (setting AUTO_KEPUB)
+                reading.backfill_digests()        # KOReader sync: new or rewritten files
+            except Exception:
+                log.exception("background file tasks failed")
             time.sleep(config.SCAN_INTERVAL)
 
     threading.Thread(target=loop, name="ingest-watcher", daemon=True).start()

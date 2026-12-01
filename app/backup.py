@@ -82,6 +82,9 @@ def restore(fileobj) -> dict:
             src.close()
             db._migrate(db.conn())  # an older backup gets the newer columns
             db.conn().commit()
+        from . import duplicates, kepub, reading, users
+        for mod in (reading, kepub, duplicates, users):  # newer tables, and the first admin
+            mod.init()
 
         restored = 0
         for d in MEDIA_DIRS:

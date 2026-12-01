@@ -67,11 +67,13 @@ CREATE TABLE IF NOT EXISTS authors (
 
 CREATE TABLE IF NOT EXISTS shelves (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    name        TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
     description TEXT,
     color       TEXT,
     icon        TEXT,
-    created_at  REAL NOT NULL
+    created_at  REAL NOT NULL,
+    user_id     INTEGER,                        -- every user has their own shelves
+    tag_rule    TEXT
 );
 CREATE TABLE IF NOT EXISTS shelf_books (
     shelf_id    INTEGER NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
@@ -183,7 +185,22 @@ def _migrate(c: sqlite3.Connection) -> None:
     if "cover_color" not in cols:
         c.execute("ALTER TABLE books ADD COLUMN cover_color TEXT")
     scols = {r[1] for r in c.execute("PRAGMA table_info(shelves)")}
-    if "tag_rule" not in scols:  # JSON list of tags whose books the shelf always holds
+    if "user_id" not in scols:
+        # shelves become per user: rebuild without the global UNIQUE(name) (two people may both
+        # have "To read"). Foreign keys off, or dropping the old table would empty shelf_books.
+        c.commit()
+        c.execute("PRAGMA foreign_keys=OFF")
+        tag = "tag_rule" if "tag_rule" in scols else "NULL"
+        c.executescript(f"""
+            CREATE TABLE shelves_new (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT,
+                color TEXT, icon TEXT, created_at REAL NOT NULL, user_id INTEGER, tag_rule TEXT);
+            INSERT INTO shelves_new (id, name, description, color, icon, created_at, user_id, tag_rule)
+                SELECT id, name, description, color, icon, created_at, NULL, {tag} FROM shelves;
+            DROP TABLE shelves;
+            ALTER TABLE shelves_new RENAME TO shelves;
+        """)
+        c.execute("PRAGMA foreign_keys=ON")
+    elif "tag_rule" not in scols:  # JSON list of tags whose books the shelf always holds
         c.execute("ALTER TABLE shelves ADD COLUMN tag_rule TEXT")
     sbcols = {r[1] for r in c.execute("PRAGMA table_info(shelf_books)")}
     if "auto" not in sbcols:  # 1 = put there by the shelf's tag rule
@@ -523,13 +540,14 @@ def sync_tag_shelves() -> None:
         c.commit()
 
 
-def list_shelves() -> list[dict]:
+def list_shelves(user_id: int | None = None) -> list[dict]:
     sync_tag_shelves()
+    where, params = ("WHERE s.user_id = ? ", (user_id,)) if user_id is not None else ("", ())
     rows = query(
         "SELECT s.*, (SELECT COUNT(*) FROM shelf_books sb WHERE sb.shelf_id = s.id) AS count, "
         "(SELECT b.cover FROM shelf_books sb JOIN books b ON b.id = sb.book_id "
         " WHERE sb.shelf_id = s.id AND b.cover IS NOT NULL ORDER BY sb.position LIMIT 1) AS cover_hint "
-        "FROM shelves s ORDER BY s.name COLLATE PL")
+        f"FROM shelves s {where}ORDER BY s.name COLLATE PL", params)
     out = []
     for r in rows:
         d = dict(r)
@@ -551,9 +569,9 @@ def get_shelf(shelf_id: int) -> dict | None:
     return d
 
 
-def create_shelf(name: str, description: str = "", color: str = "", icon: str = "") -> int:
-    return execute("INSERT INTO shelves (name, description, color, icon, created_at) VALUES (?,?,?,?,?)",
-                   (name.strip(), description, color, icon, time.time()))
+def create_shelf(name: str, description: str = "", color: str = "", icon: str = "", user_id: int | None = None) -> int:
+    return execute("INSERT INTO shelves (name, description, color, icon, created_at, user_id) VALUES (?,?,?,?,?,?)",
+                   (name.strip(), description, color, icon, time.time(), user_id))
 
 
 def update_shelf(shelf_id: int, **fields: Any) -> None:
@@ -606,9 +624,12 @@ def reorder_shelf(shelf_id: int, book_ids: list[int]) -> None:
         c.commit()
 
 
-def shelves_for_book(book_id: int) -> list[int]:
+def shelves_for_book(book_id: int, user_id: int | None = None) -> list[int]:
     sync_tag_shelves()
-    return [r[0] for r in query("SELECT shelf_id FROM shelf_books WHERE book_id = ?", (book_id,))]
+    if user_id is None:
+        return [r[0] for r in query("SELECT shelf_id FROM shelf_books WHERE book_id = ?", (book_id,))]
+    return [r[0] for r in query("SELECT sb.shelf_id FROM shelf_books sb JOIN shelves s ON s.id = sb.shelf_id "
+                                "WHERE sb.book_id = ? AND s.user_id = ?", (book_id, user_id))]
 
 
 def rename_tag(old: str, new: str) -> int:

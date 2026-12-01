@@ -1870,3 +1870,129 @@ def test_tag_shelf_follows_tags():
     assert c.get(f"/api/shelves", headers=AUTH).json and ids() == {a, b}
     c.delete(f"/api/shelves/{sid}", headers=AUTH)
     library.delete_book(a); library.delete_book(b)
+
+
+def test_users_login_and_rights():
+    c = client()
+    r = c.post("/api/users", json={"username": "ola", "password": "tajne1", "is_admin": False}, headers=AUTH)
+    assert r.status_code == 200 and r.json["username"] == "ola"
+    ola = client()
+    assert ola.get("/api/stats", headers={"X-Bookhoard": "1"}).status_code == 401  # the app shows its login page
+    assert ola.get("/", headers={"Accept": "text/html"}).status_code == 302
+    assert ola.get("/opds/").status_code == 401 and "Basic" in ola.get("/opds/").headers["WWW-Authenticate"]
+    assert ola.post("/api/login", json={"username": "ola", "password": "zle"}).status_code == 401
+    assert ola.post("/api/login", json={"username": "OLA", "password": "tajne1"}).status_code == 200  # cookie
+    me = ola.get("/api/me").json
+    assert me["username"] == "ola" and not me["is_admin"]
+    # reading is fine, admin things aren't
+    assert ola.get("/api/books?limit=1").status_code == 200
+    assert ola.get("/api/settings").status_code == 403
+    bid = c.get("/api/books?limit=1", headers=AUTH).json["books"][0]["id"]
+    assert ola.patch(f"/api/books/{bid}", json={"title": "x"}).status_code == 403
+    assert ola.delete(f"/api/books/{bid}").status_code == 403
+    # own shelves: same name as the admin's is fine, and they don't see each other's
+    a_sid = c.post("/api/shelves", json={"name": "Do przeczytania"}, headers=AUTH).json["id"]
+    o_sid = ola.post("/api/shelves", json={"name": "Do przeczytania"}).json["id"]
+    assert [s["id"] for s in ola.get("/api/shelves").json] == [o_sid]
+    assert ola.get(f"/api/books?shelf={a_sid}").status_code == 404
+    assert ola.post(f"/api/shelves/{a_sid}/books", json={"book_ids": [bid]}).status_code == 404
+    assert ola.post(f"/api/shelves/{o_sid}/books", json={"book_ids": [bid]}).status_code == 200
+    assert ola.get(f"/api/books/{bid}").json["shelves"] == [o_sid]
+    assert c.get(f"/api/books/{bid}", headers=AUTH).json["shelves"] == []
+    # OPDS with Basic auth for the new user too
+    basic = {"Authorization": "Basic " + base64.b64encode(b"ola:tajne1").decode()}
+    assert client().get("/opds/", headers=basic).status_code == 200
+    # own password; logout
+    assert ola.put("/api/me/password", json={"current": "tajne1", "password": "nowe12"}).status_code == 200
+    ola.post("/api/logout")
+    assert ola.get("/api/me", headers={"X-Bookhoard": "1"}).status_code == 401
+    assert ola.post("/api/login", json={"username": "ola", "password": "nowe12"}).status_code == 200
+    # admins manage users; the last admin can't be demoted
+    admin_id = next(u["id"] for u in c.get("/api/users", headers=AUTH).json if u["username"] == "admin")
+    assert c.patch(f"/api/users/{admin_id}", json={"is_admin": False}, headers=AUTH).status_code == 400
+    ola_id = me["id"]
+    assert c.delete(f"/api/users/{ola_id}", headers=AUTH).status_code == 200
+    assert not db.query("SELECT 1 FROM shelves WHERE id = ?", (o_sid,))
+    c.delete(f"/api/shelves/{a_sid}", headers=AUTH)
+
+
+def test_kosync_and_reading_stats():
+    import hashlib
+    from app import reading
+    c = client()
+    bid = library.import_file(make_epub(TMP / "ks" / "sync.epub", "Synchronizacja", "Jan Nowak"), move=True)
+    db.update_book(bid, {"pages": 200})
+    path = Path(os.environ["LIBRARY_DIR"]) / db.get_book(bid)["file_path"]
+    reading.backfill_digests()
+    doc = reading.partial_md5(path)
+    # KOReader's partial MD5: 1 KB at 0, then at 1024·4^i
+    h = hashlib.md5(); data = path.read_bytes()
+    for off in [0] + [1024 << (2 * i) for i in range(11)]:
+        if off >= len(data):
+            break
+        h.update(data[off:off + 1024])
+    assert doc == h.hexdigest()
+    key = hashlib.md5(b"secret").hexdigest()
+    hdr = {"x-auth-user": "admin", "x-auth-key": key, "Accept": "application/vnd.koreader.v1+json"}
+    k = client()
+    assert k.get("/kosync/users/auth", headers=hdr).json == {"authorized": "OK"}
+    assert k.get("/kosync/users/auth", headers={**hdr, "x-auth-key": "0" * 32}).status_code == 401
+    r = k.put("/kosync/syncs/progress", json={"document": doc, "progress": "/body/DocFragment[3]/body/p[2]/text().0",
+                                              "percentage": 0.25, "device": "Kobo", "device_id": "K1"}, headers=hdr)
+    assert r.status_code == 200 and r.json["document"] == doc
+    got = k.get(f"/kosync/syncs/progress/{doc}", headers=hdr).json
+    assert got["percentage"] == 0.25 and got["device"] == "Kobo" and got["progress"].startswith("/body")
+    assert k.get("/kosync/syncs/progress/unknown", headers=hdr).json == {}
+    # Bookhoard sees it: book page, continue reading, stats
+    assert abs(c.get(f"/api/books/{bid}", headers=AUTH).json["reading"]["percentage"] - 0.25) < 1e-9
+    assert bid in [b["id"] for b in c.get("/api/reading", headers=AUTH).json["in_progress"]]
+    k.put("/kosync/syncs/progress", json={"document": doc, "progress": "x", "percentage": 0.995, "device": "Kobo"}, headers=hdr)
+    st = c.get("/api/reading/stats", headers=AUTH).json
+    assert st["finished_count"] >= 1 and bid in [b["id"] for b in st["finished"]]
+    assert st["pages"] >= 199 * 0.7 and st["days_read"] >= 1 and st["streak"] >= 1
+    assert bid not in [b["id"] for b in c.get("/api/reading", headers=AUTH).json["in_progress"]]
+    st = c.put("/api/reading/goal", json={"year": st["year"], "books": 24}, headers=AUTH).json
+    assert st["goal"] == 24
+    # web reader + manual status
+    c.put(f"/api/reading/{bid}", json={"finished": False}, headers=AUTH)
+    assert not c.get(f"/api/books/{bid}", headers=AUTH).json["reading"]["finished"]
+    c.delete("/api/reading", headers=AUTH)
+    assert c.get("/api/reading", headers=AUTH).json["in_progress"] == []
+    library.delete_book(bid)
+
+
+def test_kepub_conversion(monkeypatch, tmp_path):
+    from app import kepub
+    from app.config import config
+    fake = tmp_path / "kepubify"
+    fake.write_text("#!/bin/sh\n# fake kepubify: -o OUT IN\ncp \"$3\" \"$2\"\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(config, "KEPUBIFY", str(fake))
+    client()
+    bid = library.import_file(make_epub(TMP / "kp" / "kobo.epub", "Na Kobo", "Jan Nowak"), move=True)
+    assert db.query("SELECT 1 FROM kepub_queue WHERE book_id = ?", (bid,))  # queued on import (AUTO_KEPUB)
+    db.execute("UPDATE kepub_queue SET queued_at = 0")
+    assert kepub.convert_pending() >= 1
+    while kepub.convert_pending():
+        pass
+    fmts = sorted(f["format"] for f in db.list_files(bid))
+    assert fmts == ["epub", "kepub"]
+    kp = next(f for f in db.list_files(bid) if f["format"] == "kepub")
+    assert kp["file_path"].endswith(".kepub.epub") and (Path(os.environ["LIBRARY_DIR"]) / kp["file_path"]).exists()
+    assert kepub.enqueue([bid]) == 0  # has one already
+    library.delete_book(bid)
+
+
+def test_find_duplicates():
+    c = client()
+    a = library.import_file(make_epub(TMP / "dup" / "a.epub", "Wiedźmin. Ostatnie życzenie", "Andrzej Sapkowski", color=(1, 2, 3)), move=True)
+    b = library.import_file(make_epub(TMP / "dup" / "b.epub", "Ostatnie życzenie", "Sapkowski Andrzej", color=(4, 5, 6)), move=True)
+    x = library.import_file(make_epub(TMP / "dup" / "x.epub", "Ostatnie życzenie", "Irene Anders", color=(7, 8, 9)), move=True)
+    groups = c.get("/api/duplicates", headers=AUTH).json
+    g = next(g for g in groups if a in [x["id"] for x in g["books"]])
+    ids = [x["id"] for x in g["books"]]
+    assert a in ids and b in ids and x not in ids and "same title and author" in g["reasons"]
+    c.post("/api/duplicates/ignore", json={"book_ids": ids}, headers=AUTH)
+    assert not any(a in [x["id"] for x in g["books"]] for g in c.get("/api/duplicates", headers=AUTH).json)
+    for i in (a, b, x):
+        library.delete_book(i)

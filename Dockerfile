@@ -8,6 +8,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATA_DIR=/data LIBRARY_DIR=/books INGEST_DIR=/ingest \
     PUID=1000 PGID=1000 UMASK=002
 
+# kepubify: EPUB → KEPUB (Kobo's own format), a single ~10 MB binary
+ARG KEPUBIFY_VERSION=5.0.0
+ADD https://github.com/pgaskin/kepubify/releases/download/v${KEPUBIFY_VERSION}/kepubify-linux-64bit /usr/local/bin/kepubify
+RUN chmod 755 /usr/local/bin/kepubify && /usr/local/bin/kepubify --version
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

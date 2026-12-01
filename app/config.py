@@ -39,6 +39,8 @@ class Config:
     HIRES_COVERS = _bool("HIRES_COVERS", True)
     # look up author portraits/bios in the background (lubimyczytac, then Wikidata/Wikimedia Commons, Open Library)
     AUTO_AUTHOR_PHOTOS = _bool("AUTO_AUTHOR_PHOTOS", True)
+    AUTO_KEPUB = _bool("AUTO_KEPUB", True)  # make a KEPUB (Kobo format) for every newly imported EPUB
+    KEPUBIFY = os.environ.get("KEPUBIFY", "kepubify")
     # series pages list the volumes you don't have yet (from the cycle page on lubimyczytac)
     SHOW_MISSING_VOLUMES = _bool("SHOW_MISSING_VOLUMES", True)
     # author pages list the author's books you don't have yet (from lubimyczytac's search)

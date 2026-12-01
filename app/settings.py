@@ -29,6 +29,7 @@ SPEC: dict[str, tuple[str, object]] = {
     "WRITE_COVER_TO_FILES": ("bool", None),
     "HIRES_COVERS": ("bool", None),
     "AUTO_AUTHOR_PHOTOS": ("bool", None),
+    "AUTO_KEPUB": ("bool", None),
     "SHOW_MISSING_VOLUMES": ("bool", None),
     "SHOW_MISSING_AUTHOR_BOOKS": ("bool", None),
     "MISSING_POLISH_ONLY": ("bool", None),

@@ -98,11 +98,30 @@ The *Connect KOReader* button in the sidebar shows the exact URL for your server
 
 To reach the library away from home, put it behind Tailscale/WireGuard, or a reverse proxy with HTTPS (Caddy, Traefik, Nginx Proxy Manager). Keep `APP_PASSWORD` set. KOReader works with HTTPS OPDS URLs.
 
+### Reading progress sync (KOReader)
+
+Bookhoard is also a KOReader progress-sync server:
+
+1. In KOReader, open a book → ⚙ (tools) → **Progress sync** → **Custom sync server** → `http://<server-ip>:8080/kosync`.
+2. **Login** with your Bookhoard user name and password, and turn on **Auto sync**.
+
+KOReader then sends your position when you close a book or the Kobo sleeps. Several devices stay in step, and Bookhoard shows the progress in *Continue reading*, on the book page (✓ finished at 99 %) and on the **Statistics** page: books finished per year, a reading goal, estimated pages and reading time per month, days with reading and the current streak. Books are recognised by KOReader's file fingerprint, so they must have been downloaded from Bookhoard (OPDS). The web reader reports its position too.
+
+## Users
+
+Settings → **Users** (admins): add people with their own password. Each user has their own shelves, reading progress, statistics and KOReader sync; the library itself is shared. Only admins can edit, delete, import or download into the library and change settings. With users set up the web UI has a login page (sessions last 90 days); OPDS and scripts keep using HTTP Basic auth with the same user name and password. `APP_USER` / `APP_PASSWORD` from the template is always the first admin and keeps working.
+
+## KEPUB, duplicates
+
+- **KEPUB**: every newly imported EPUB gets a Kobo-format copy (`.kepub.epub`, made by [kepubify](https://pgaskin.net/kepubify/), included in the image) next to it – setting *Make a KEPUB for new EPUBs* (`AUTO_KEPUB`). For books already in the library: select them (☑ Select all) → **Make KEPUB**.
+- **Duplicates**: Settings → Tools → **Find duplicates** lists books that are probably the same (same file, same ISBN, or same title and author in a different spelling) – merge them into one entry or mark them as different books.
+
 ## Configuration (`.env`)
 
 | Variable | Default | What it does |
 |---|---|---|
-| `APP_USER`, `APP_PASSWORD` | `admin`, *(empty)* | HTTP Basic login for the UI, API and OPDS. An empty password turns auth **off**, which is only OK on a trusted LAN. |
+| `APP_USER`, `APP_PASSWORD` | `admin`, *(empty)* | The first admin's login (web UI, OPDS, KOReader sync). More users: Settings → Users. With no password anywhere, auth is **off**, which is only OK on a trusted LAN. |
+| `AUTO_KEPUB` | `true` | Make a KEPUB copy of every newly imported EPUB (kepubify). |
 | `APP_NAME` | `Bookhoard` | Name shown in the UI and in KOReader. |
 | `PUID`, `PGID` | `1000` | User/group that owns files in `./books`. |
 | `SCAN_INTERVAL` | `30` | Seconds between ingest-folder scans. |

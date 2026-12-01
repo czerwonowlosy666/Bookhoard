@@ -125,11 +125,15 @@ function setNameOrder(o) {
 
 /* ───────────────────────── utilities ───────────────────────── */
 async function api(path, opts = {}) {
-  const o = { ...opts, headers: { ...(opts.headers || {}) } };
+  const o = { ...opts, headers: { "X-Bookhoard": "1", ...(opts.headers || {}) } };
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers["Content-Type"] = "application/json"; delete o.json; }
   const r = await fetch(path, o);
   let data = null;
   try { data = await r.json(); } catch (e) { /* not json */ }
+  if (r.status === 401 && data && data.login) {  // session ended: back to the login page
+    location.href = "/login?next=" + encodeURIComponent(location.pathname + location.hash);
+    throw new Error(t("Please log in again"));
+  }
   if (!r.ok || (data && data.error)) throw new Error((data && data.error) || `${r.status} ${r.statusText}`);
   return data;
 }
@@ -233,6 +237,7 @@ async function router() {
   if (route === "discover") return renderDiscover(params);
   if (route === "downloads") return renderDownloads();
   if (route === "settings") return renderSettings();
+  if (route === "stats") return renderStats(params);
   if (route === "authors") return renderAuthors();
   if (route === "series") return renderSeriesPage(params);
   if (route === "author") return renderAuthor(params.name || "");
@@ -308,7 +313,7 @@ function libraryHeader() {
   return `<div class="view-head"><div>
       ${crumb ? `<div class="sub" style="margin:0 0 4px">${crumb} · <a href="#/library" style="color:var(--accent);font-weight:600">clear</a></div>` : f.all ? `<div class="sub" style="margin:0 0 4px"><a href="#/library" style="color:var(--accent);font-weight:600">‹ Library</a></div>` : ""}
       <h1>${esc(title)}</h1><div class="sub" id="count-label"></div></div>
-      <div class="actions">${isHomeView() ? "" : `<button class="btn" id="select-all">☑ ${t("Select all")}</button>` + sortSelectHTML()}${!crumb && state.stats.no_cover ? `<a class="btn" href="#/library?nocover=1">🖼 ${state.stats.no_cover} without a cover</a>` : ""}${f.author ? `<a class="btn" href="${authorLink(f.author)}">Author page</a>` : ""}${!crumb && unmatched ? `<button class="btn" id="match-all" title="Look up lubimyczytac.pl metadata for books never matched">✦ Match ${unmatched} with lubimyczytac</button>` : ""}</div></div>`;
+      <div class="actions">${isHomeView() ? "" : `<button class="btn" id="select-all">☑ ${t("Select all")}</button>` + sortSelectHTML()}${!crumb && state.stats.no_cover ? `<a class="btn admin-only" href="#/library?nocover=1">🖼 ${state.stats.no_cover} without a cover</a>` : ""}${f.author ? `<a class="btn" href="${authorLink(f.author)}">Author page</a>` : ""}${!crumb && unmatched ? `<button class="btn admin-only" id="match-all" title="Look up lubimyczytac.pl metadata for books never matched">✦ Match ${unmatched} with lubimyczytac</button>` : ""}</div></div>`;
 }
 function readingProgress() {
   const out = [];
@@ -322,6 +327,16 @@ function readingProgress() {
     }
   } catch (e) { /* storage unavailable */ }
   return out.sort((a, b) => b.at - a.at);
+}
+let _progTimer = null, _progLast = {};
+function reportProgress(bookId, frac) {
+  // the web reader's position for this user (stats, other devices); sent after 8 s without page turns
+  if (!(frac >= 0) || Math.abs(frac - (_progLast[bookId] ?? -1)) < 0.004) return;
+  clearTimeout(_progTimer);
+  _progTimer = setTimeout(() => {
+    _progLast[bookId] = frac;
+    api(`/api/reading/${bookId}`, { method: "PUT", json: { percentage: Math.min(1, frac) } }).catch(() => {});
+  }, 8000);
 }
 function clearReadingProgress() {
   try {
@@ -356,9 +371,19 @@ async function fillHomeRows() {
         return rowSection(`${t("All books")} <small class="row-count">${esc(t(plural(d.total, "book")))}</small>`, d.books, { seeAll: link("library", { all: 1 }), rawTitle: true });
       }
       if (r.key === "continue") {
-        const prog = readingProgress().slice(0, 12);
+        // the server's list (KOReader sync + the web reader, for this user) plus this browser's positions
+        const srv = await api("/api/reading?limit=20").catch(() => ({ in_progress: [], finished: [] }));
+        const done = new Set(srv.finished || []);
+        const items = srv.in_progress.map((b) => ({ id: b.id, at: b.reading.updated_at * 1000, pct: Math.round(b.reading.percentage * 100), book: b }));
+        for (const p of readingProgress()) {
+          if (done.has(p.id)) continue;
+          const have = items.find((x) => x.id === p.id);
+          if (!have) items.push(p); else if (p.at > have.at) Object.assign(have, { at: p.at, pct: p.pct });
+        }
+        items.sort((a, b) => b.at - a.at);
+        const prog = items.slice(0, 12);
         if (!prog.length) return "";
-        const books = (await Promise.all(prog.map((p) => api(`/api/books/${p.id}`).catch(() => null)))).filter(Boolean);
+        const books = (await Promise.all(prog.map((p) => p.book || api(`/api/books/${p.id}`).catch(() => null)))).filter(Boolean);
         const pct = Object.fromEntries(prog.map((p) => [p.id, p.pct]));
         return rowSection(t("Continue reading"), books, { progress: pct, action: `<button type="button" class="see-all link-like" id="clear-reading">${t("Clear all")}</button>` });
       }
@@ -377,8 +402,9 @@ async function fillHomeRows() {
   if (!$("#home-rows")) return;
   box.innerHTML = parts.join("") || emptyState({});
   $("#clear-reading")?.addEventListener("click", async () => {
-    if (!(await confirmModal(t("Clear “Continue reading”?"), t("All books leave this row and their reading positions are reset (only in this browser)."), t("Clear all")))) return;
+    if (!(await confirmModal(t("Clear “Continue reading”?"), t("All books leave this row and their reading positions are reset (finished books keep their status)."), t("Clear all")))) return;
     clearReadingProgress();
+    await api("/api/reading", { method: "DELETE" }).catch(() => {});
     toast(t("Reading positions cleared"));
     fillHomeRows();
   });
@@ -960,6 +986,7 @@ async function renderReader(id) {
     const se = doc.scrollingElement;
     const ratio = se.scrollHeight > se.clientHeight ? se.scrollTop / (se.scrollHeight - se.clientHeight) : 0;
     try { localStorage.setItem(posKey, JSON.stringify({ href: spine[idx], ratio, at: Date.now(), pct: Math.round(((idx + ratio) / spine.length) * 100) })); } catch (e) {}
+    reportProgress(id, (idx + ratio) / spine.length);
     $("#r-bar").style.width = `${Math.round(((idx + ratio) / spine.length) * 100)}%`;
   }, 300);
   const updateChrome = () => {
@@ -1031,6 +1058,13 @@ async function renderReader(id) {
 /* ───────────────────────── book page ───────────────────────── */
 function openBook(id) { location.hash = `#/book/${id}`; }
 function closeDrawer() { location.hash = state.lastListHash || "#/library"; }
+function readingLine(r) {
+  if (!r || (!r.finished && !(r.percentage > 0))) return "";
+  const when = new Date((r.finished_at || r.updated_at) * 1000).toLocaleDateString(LANG);
+  if (r.finished) return `<div class="reading-line">✓ ${esc(t("Finished {0}", when))}</div>`;
+  const pct = Math.round(r.percentage * 100);
+  return `<div class="reading-line"><div class="bar"><div style="width:${pct}%"></div></div>${esc(t("{0}% read", pct))} · ${esc(r.device || "")} · ${esc(when)}</div>`;
+}
 async function renderBookPage(id) {
   markActiveNav();
   $("#view").innerHTML = `<div class="loading"><span class="spinner"></span> Loading…</div>`;
@@ -1057,11 +1091,13 @@ function renderBook(b) {
           <div class="hero-actions">
             ${(b.files || []).some((f) => ["epub", "kepub", "pdf"].includes(f.format)) ? readLink(b.id, "📖 Read") : ""}
             ${(b.files || []).map((f) => `<a class="btn" href="/download/${b.id}/f/${f.id}/${encodeURIComponent(b.title)}${fmtSuffix(f.format)}">⬇ ${esc(f.format.toUpperCase())}</a>`).join("")}
-            <button class="btn" data-act="match">✦ lubimyczytac</button>
-            <button class="btn" data-act="edit">✎ Edit</button>
-            <button class="btn" data-act="cover">🖼 Cover</button>
-            <button class="btn" data-act="delete" title="Delete book" aria-label="Delete book">🗑</button>
+            <button class="btn" data-act="finished" title="${esc(b.reading?.finished ? t("Mark as unread") : t("Mark as read"))}">${b.reading?.finished ? "✓ " + t("Finished|status") : "○ " + t("Mark as read")}</button>
+            <button class="btn admin-only" data-act="match">✦ lubimyczytac</button>
+            <button class="btn admin-only" data-act="edit">✎ Edit</button>
+            <button class="btn admin-only" data-act="cover">🖼 Cover</button>
+            <button class="btn admin-only" data-act="delete" title="Delete book" aria-label="Delete book">🗑</button>
           </div>
+          ${readingLine(b.reading)}
         </div>
       </div>
     </div>
@@ -1146,6 +1182,13 @@ function renderBook(b) {
     if (ut) return saveBook(b.id, { tags: b.tags.filter((x) => x !== ut.dataset.untag) });
     if (t.id === "more-desc") { $("#d-desc").classList.remove("clamped"); t.remove(); return; }
     const act = t.closest("[data-act]")?.dataset.act;
+    if (act === "finished") {
+      try {
+        b.reading = await api(`/api/reading/${b.id}`, { method: "PUT", json: { finished: !b.reading?.finished } });
+        renderBook(b);
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
     if (act === "edit") return editBook(b);
     if (act === "cover" || t.closest(".book3d")) return coverDialog(b);
     if (act === "match") return matchBook(b);
@@ -2185,6 +2228,8 @@ async function renderSettings() {
   const rp = readerPrefs();
   $("#view").innerHTML = `<div class="view-head"><div><h1>${t("Settings")}</h1><div class="sub">${t("Appearance, home page and reader settings are saved in this browser. Server settings apply to everyone.")}</div></div></div>
   <div class="settings">
+    <section class="set-card" id="set-account"><h2>${t("Account & KOReader sync")}</h2><div class="loading"><span class="spinner"></span></div></section>
+
     <section class="set-card"><h2>${t("Appearance")}</h2><div class="sub">${t("Theme, colours and layout.")}</div>
       ${setRow(t("Language"), "", segmented("set-lang", [["pl", "Polski"], ["en", "English"]], LANG).replace('class="theme-switch"', 'class="theme-switch notranslate"'))}
       ${setRow(t("Theme"), "", segmented("set-theme", [["light", "☀ " + t("Light")], ["auto", t("Auto"), t("Follow the system")], ["dark", "☾ " + t("Dark")]], theme))}
@@ -2213,26 +2258,29 @@ async function renderSettings() {
       ${setRow(t("Justify text"), "", toggleHTML("set-r-justify", rp.justify))}
     </section>
 
-    <section class="set-card" id="set-server"><h2>${t("Downloads & metadata")}</h2><div class="sub">${t("Server settings – saved for everyone. Values set here override the Unraid template.")}</div><div class="loading"><span class="spinner"></span></div></section>
-    <section class="set-card" id="set-opds"><h2>${t("KOReader / OPDS")}</h2><div class="sub">${t("What your e-reader sees in the catalog.")}</div><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only" id="set-server"><h2>${t("Downloads & metadata")}</h2><div class="sub">${t("Server settings – saved for everyone. Values set here override the Unraid template.")}</div><div class="loading"><span class="spinner"></span></div></section>
+    <section class="set-card admin-only" id="set-opds"><h2>${t("KOReader / OPDS")}</h2><div class="sub">${t("What your e-reader sees in the catalog.")}</div><div class="loading"><span class="spinner"></span></div></section>
 
-    <section class="set-card"><h2>${t("Backup")}</h2><div class="sub">${t("Database, covers and author photos – shelves, tags, metadata and settings. E-book files are not included.")}</div>
+    <section class="set-card admin-only" id="set-users"><h2>${t("Users")}</h2><div class="sub">${t("Everyone has their own shelves, reading progress and statistics. Only admins can change books and settings.")}</div><div class="loading"><span class="spinner"></span></div></section>
+
+    <section class="set-card admin-only"><h2>${t("Backup")}</h2><div class="sub">${t("Database, covers and author photos – shelves, tags, metadata and settings. E-book files are not included.")}</div>
       <div class="set-tools">
         <a class="btn primary" href="/api/backup" download>⬇ ${t("Download backup")}</a>
         <label class="btn">⬆ ${t("Restore from backup…")}<input type="file" id="set-restore" accept=".zip,application/zip" hidden></label>
       </div>
     </section>
 
-    <section class="set-card"><h2>${t("Tools")}</h2><div class="sub">${t("Maintenance and devices.")}</div>
+    <section class="set-card admin-only"><h2>${t("Tools")}</h2><div class="sub">${t("Maintenance and devices.")}</div>
       <div class="set-tools">
         <button class="btn" id="set-koreader">📖 ${t("Connect KOReader")}</button>
         <button class="btn" id="set-sync">⟳ ${t("Refresh tags / covers")}</button>
         <button class="btn" id="set-repair">🛠 ${t("Repair library")}</button>
+        <button class="btn" id="set-dupes">🔍 ${t("Find duplicates")}</button>
         <a class="btn" href="#/library?nocover=1">🖼 ${t("Books without a cover")}</a>
       </div>
     </section>
 
-    <section class="set-card"><h2>${t("Server")}</h2><div class="sub">${t("Logins, keys and folders are set in the container (Unraid: Docker → Bookhoard → Edit).")}</div>
+    <section class="set-card admin-only"><h2>${t("Server")}</h2><div class="sub">${t("Logins, keys and folders are set in the container (Unraid: Docker → Bookhoard → Edit).")}</div>
       <dl class="set-info">
         <dt>${t("Library")}</dt><dd>${esc(t("{0} books · {1} authors · {2} files · {3} GB", s.books ?? 0, s.authors ?? 0, s.files ?? 0, ((s.bytes || 0) / 1073741824).toFixed(2)))}</dd>
         <dt>${t("Downloads via")}</dt><dd>${s.shelfmark ? `Shelfmark · <span id="set-sm-state" style="color:var(--muted)">${t("checking…")}</span>` : t("Anna's Archive / LibGen (built in)")}</dd>
@@ -2307,8 +2355,12 @@ async function renderSettings() {
   // tools
   $("#set-koreader").onclick = koreaderHelp;
   $("#set-repair").onclick = repairDialog;
+  $("#set-dupes").onclick = duplicatesDialog;
   $("#set-sync").onclick = () => $("#sync-tags").click();
 
+  renderAccount();
+  if (state.me?.is_admin === false) return;
+  renderUsers();
   renderServerSettings(s);
   if (s.shelfmark) {
     try {
@@ -2319,6 +2371,163 @@ async function renderSettings() {
   }
 }
 
+/* ───────────────────────── reading statistics ───────────────────────── */
+async function renderStats(params = {}) {
+  markActiveNav();
+  const view = $("#view");
+  view.innerHTML = `<div class="loading"><span class="spinner"></span> Loading…</div>`;
+  let st;
+  try { st = await api("/api/reading/stats" + (params.year ? `?year=${params.year}` : "")); }
+  catch (e) { view.innerHTML = `<div class="empty-state"><h2>${t("Statistics")}</h2>${esc(e.message)}</div>`; return; }
+  const MONTHS = LANG === "pl" ? ["sty", "lut", "mar", "kwi", "maj", "cze", "lip", "sie", "wrz", "paź", "lis", "gru"]
+    : ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const maxPages = Math.max(1, ...st.months.map((m) => m.pages));
+  const hours = Math.floor(st.minutes / 60), mins = st.minutes % 60;
+  const goalPct = st.goal ? Math.min(100, Math.round((st.finished_count / st.goal) * 100)) : 0;
+  const empty = !st.pages && !st.finished_count;
+  view.innerHTML = `<div class="view-head"><div><h1>📊 ${t("Statistics")}</h1>
+      <div class="sub">${t("From KOReader's progress sync and the web reader. Pages and time are estimates.")}</div></div>
+      <div class="actions">${selectHTML("st-year", st.years.map((y) => [y, y]), st.year)}</div></div>
+    ${empty ? `<div class="notice">${t("Nothing yet for this year. Connect KOReader's progress sync (Settings → Account & KOReader sync), read a little, and the numbers appear here.")}</div>` : ""}
+    <div class="stat-tiles">
+      <div class="stat-tile"><div class="v">${st.finished_count}</div><div class="l">${t("books finished")}</div></div>
+      <div class="stat-tile"><div class="v">${st.pages.toLocaleString(LANG)}</div><div class="l">${t("pages read (est.)")}</div></div>
+      <div class="stat-tile"><div class="v">${hours ? `${hours} h ` : ""}${mins} min</div><div class="l">${t("reading time (est.)")}</div></div>
+      <div class="stat-tile"><div class="v">${st.days_read}</div><div class="l">${t("days with reading")}</div></div>
+      <div class="stat-tile"><div class="v">${st.streak}</div><div class="l">${t("day streak")}</div></div>
+      <div class="stat-tile"><div class="v">${st.reading_now}</div><div class="l">${t("reading now")}</div></div>
+    </div>
+    <section class="set-card goal-card"><h2>${t("Reading goal {0}", st.year)}</h2>
+      ${st.goal ? `<div class="goal-bar"><div style="width:${goalPct}%"></div></div>
+        <div class="sub">${esc(t("{0} of {1} books", st.finished_count, st.goal))} · ${goalPct}%</div>` : `<div class="sub">${t("Set how many books you want to read this year.")}</div>`}
+      <div class="set-tools"><input type="number" id="goal-n" min="0" max="999" value="${st.goal || ""}" placeholder="24" style="width:90px"><button class="btn" id="goal-save">${t("Save goal")}</button></div>
+    </section>
+    <section class="set-card"><h2>${t("Pages per month")}</h2>
+      <div class="month-chart">${st.months.map((m) => `<div class="mc" title="${esc(t("{0} pages · {1} finished", m.pages, m.finished))}">
+        <div class="bar-wrap"><div class="bar" style="height:${Math.round((m.pages / maxPages) * 100)}%"></div></div>
+        <div class="n">${m.pages ? m.pages : ""}</div><div class="m">${MONTHS[m.month - 1]}</div>${m.finished ? `<div class="f">✓${m.finished}</div>` : ""}</div>`).join("")}</div>
+    </section>
+    ${st.finished.length ? `<div class="row-head"><h2>${t("Finished in {0}", st.year)}</h2></div><div class="grid">${st.finished.map((b) => cardHTML(b)).join("")}</div>` : ""}`;
+  $("#st-year").onchange = (e) => { location.hash = link("stats", { year: e.target.value }); };
+  $("#goal-save").onclick = async () => {
+    try { await api("/api/reading/goal", { method: "PUT", json: { year: st.year, books: Number($("#goal-n").value || 0) } }); renderStats({ year: st.year }); }
+    catch (e) { toast(e.message, true); }
+  };
+}
+
+/* ───────────────────────── duplicates ───────────────────────── */
+async function duplicatesDialog() {
+  const dlg = $("#modal"), body = $("#modal-body");
+  body.onsubmit = (e) => e.preventDefault(); body.onkeydown = null; body.dataset.view = "duplicates";
+  body.innerHTML = `<h2>${t("Possible duplicates")}</h2><div class="loading"><span class="spinner"></span> ${t("Looking…")}</div>`;
+  if (!dlg.open) dlg.showModal();
+  let groups;
+  try { groups = await api("/api/duplicates"); } catch (e) { body.innerHTML = `<h2>${t("Possible duplicates")}</h2><p class="err">${esc(e.message)}</p>`; return; }
+  const why = { "same file": t("same file"), "same ISBN": t("same ISBN"), "same title and author": t("same title and author") };
+  body.innerHTML = `<h2>${t("Possible duplicates")}</h2>
+    ${groups.length ? `<p class="hint">${t("Pick the entry to keep; the others' files, shelves and reading progress move into it.")}</p>
+    <div class="dupe-list">${groups.map((g, gi) => `<div class="dupe-group" data-g="${gi}">
+      <div class="why">${g.reasons.map((r) => esc(why[r] || r)).join(" · ")}</div>
+      ${g.books.map((b, i) => `<label class="dupe-book"><input type="radio" name="keep-${gi}" value="${b.id}" ${i === 0 ? "checked" : ""}>
+        ${b.cover ? `<img src="/api/books/${b.id}/cover?thumb=1" alt="">` : `<span class="nocov"></span>`}
+        <span><b>${esc(b.title)}</b><br><small>${esc(authorsText(b.authors, "—"))}${b.series ? " · " + esc(b.series) + (b.series_index != null ? " #" + esc(fmtIdx(b.series_index)) : "") : ""}</small><br>
+        <small>${b.formats.map((f) => f.toUpperCase()).join(", ")}${b.isbn ? " · ISBN " + esc(b.isbn) : ""}${b.lc_url ? " · lubimyczytac ✓" : ""}</small></span></label>`).join("")}
+      <div class="dupe-actions"><button type="button" class="btn small primary" data-merge="${gi}">${t("Merge")}</button>
+        <button type="button" class="btn small" data-notdupe="${gi}">${t("Different books")}</button></div></div>`).join("")}</div>`
+    : `<p>✓ ${t("No duplicates found.")}</p>`}
+    <div class="modal-actions"><button type="button" class="btn" data-x>${t("Close")}</button></div>`;
+  $("[data-x]", body).onclick = () => dlg.close();
+  body.onclick = async (e) => {
+    const m = e.target.closest("[data-merge]"), n = e.target.closest("[data-notdupe]");
+    if (!m && !n) return;
+    const g = groups[Number((m || n).dataset.merge ?? (m || n).dataset.notdupe)];
+    const ids = g.books.map((b) => b.id);
+    try {
+      if (m) {
+        const keep = Number($(`input[name="keep-${(m).dataset.merge}"]:checked`, body).value);
+        await api("/api/books/merge", { method: "POST", json: { book_ids: ids, keep } });
+        toast(t("Merged"));
+      } else {
+        await api("/api/duplicates/ignore", { method: "POST", json: { book_ids: ids } });
+        toast(t("Won't be suggested again"));
+      }
+      loadSidebar(); duplicatesDialog();
+    } catch (err) { toast(err.message, true); }
+  };
+}
+async function renderAccount() {
+  const box = $("#set-account"); if (!box) return;
+  const me = state.me || (state.me = await api("/api/me"));
+  const url = location.origin + "/kosync";
+  box.innerHTML = `<h2>${t("Account & KOReader sync")}</h2><div class="sub">${me.auth ? t("Logged in as {0}", `<b class="notranslate">${esc(me.username)}</b>`) + (me.is_admin ? " · " + t("admin") : "") : t("Bookhoard has no password set, so everyone uses the admin account.")}</div>
+    <div class="sync-howto">
+      <b>${t("Sync reading progress with KOReader")}</b>
+      <ol>
+        <li>${t("On the Kobo, open a book in KOReader → menu ⚙ (tools) → Progress sync → Custom sync server.")}</li>
+        <li>${t("Enter:")} <code class="copy" title="${t("Click to copy")}">${esc(url)}</code></li>
+        <li>${t("Choose “Login” and use your Bookhoard user name and password:")} <code class="notranslate">${esc(me.username)}</code></li>
+        <li>${t("Turn on “Auto sync”. KOReader then sends your position when you close a book or the Kobo sleeps, and offers to jump to the newest one when you open it.")}</li>
+      </ol>
+      <div class="hint">${t("Positions show up in “Continue reading”, on book pages and in Statistics. Books must have been downloaded from Bookhoard (via OPDS) so Bookhoard can recognise them.")}</div>
+    </div>
+    ${me.auth ? `<div class="set-tools" style="margin-top:14px">
+      <input type="password" id="pw-cur" placeholder="${esc(t("Current password"))}" autocomplete="current-password">
+      <input type="password" id="pw-new" placeholder="${esc(t("New password"))}" autocomplete="new-password">
+      <button class="btn" id="pw-save">${t("Change password")}</button>
+      <button class="btn" id="acct-logout">${t("Log out")}</button></div>
+      <div class="hint">${t("After changing the password, log in again in KOReader's progress sync too.")}</div>` : ""}`;
+  $$(".copy", box).forEach((c) => c.onclick = () => { navigator.clipboard?.writeText(c.textContent); toast(t("Copied")); });
+  $("#pw-save")?.addEventListener("click", async () => {
+    try {
+      await api("/api/me/password", { method: "PUT", json: { current: $("#pw-cur").value, password: $("#pw-new").value } });
+      toast(t("Password changed")); $("#pw-cur").value = $("#pw-new").value = "";
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#acct-logout")?.addEventListener("click", () => $("#logout")?.click());
+}
+async function renderUsers() {
+  const box = $("#set-users"); if (!box) return;
+  let list;
+  try { list = await api("/api/users"); } catch (e) { box.querySelector(".loading")?.remove(); return; }
+  box.innerHTML = `<h2>${t("Users")}</h2><div class="sub">${t("Everyone has their own shelves, reading progress and statistics. Only admins can change books and settings.")}</div>
+    <div class="user-list">${list.map((u) => `<div class="user-row" data-uid="${u.id}">
+      <span class="nm"><span class="notranslate">👤 ${esc(u.username)}</span>${u.id === state.me?.id ? ` <small>(${t("you")})</small>` : ""}</span>
+      <label class="check"><input type="checkbox" data-admin ${u.is_admin ? "checked" : ""}> ${t("admin")}</label>
+      <button class="btn small" data-pw>${t("Set password")}</button>
+      ${u.id === state.me?.id ? "" : `<button class="btn small" data-del>🗑</button>`}</div>`).join("")}</div>
+    <div class="set-tools" style="margin-top:12px">
+      <input id="nu-name" placeholder="${esc(t("User name"))}" autocomplete="off">
+      <input id="nu-pw" type="password" placeholder="${esc(t("Password"))}" autocomplete="new-password">
+      <label class="check"><input type="checkbox" id="nu-admin"> ${t("admin")}</label>
+      <button class="btn primary" id="nu-add">＋ ${t("Add user")}</button></div>`;
+  $("#nu-add").onclick = async () => {
+    try {
+      await api("/api/users", { method: "POST", json: { username: $("#nu-name").value, password: $("#nu-pw").value, is_admin: $("#nu-admin").checked } });
+      toast(t("User added")); renderUsers();
+    } catch (e) { toast(e.message, true); }
+  };
+  box.onclick = async (e) => {
+    const row = e.target.closest("[data-uid]"); if (!row) return;
+    const id = Number(row.dataset.uid), name = row.querySelector(".nm .notranslate").textContent.replace("👤", "").trim();
+    if (e.target.closest("[data-del]")) {
+      if (!(await confirmModal(t("Delete user {0}?", name), t("Their shelves, reading progress and statistics are deleted. Books stay in the library."), t("Delete")))) return;
+      try { await api(`/api/users/${id}`, { method: "DELETE" }); renderUsers(); } catch (err) { toast(err.message, true); }
+    }
+    if (e.target.closest("[data-pw]")) {
+      const res = await formModal(`<h2>${esc(t("New password for {0}", name))}</h2>
+        <input type="password" name="password" required minlength="4" autocomplete="new-password" autofocus>
+        <div class="modal-actions"><button value="cancel" class="btn" formnovalidate>${t("Cancel")}</button><button value="ok" class="btn primary">${t("Save")}</button></div>`);
+      if (!res) return;
+      try { await api(`/api/users/${id}`, { method: "PATCH", json: { password: res.password } }); toast(t("Password changed")); } catch (err) { toast(err.message, true); }
+    }
+  };
+  box.onchange = async (e) => {
+    const row = e.target.closest("[data-uid]");
+    if (!row || !e.target.matches("[data-admin]")) return;
+    try { await api(`/api/users/${row.dataset.uid}`, { method: "PATCH", json: { is_admin: e.target.checked } }); toast(t("Saved")); }
+    catch (err) { toast(err.message, true); renderUsers(); }
+  };
+}
 async function renderServerSettings(stats) {
   let cfg;
   try { cfg = await api("/api/settings"); }
@@ -2350,7 +2559,14 @@ async function renderServerSettings(stats) {
     ${setRow(t("Check the ingest folder every"), def("SCAN_INTERVAL", cfg.SCAN_INTERVAL.default + " s"), `<div class="range"><input type="number" id="sv-SCAN_INTERVAL" min="5" max="3600" value="${cfg.SCAN_INTERVAL.value}" style="width:90px"> <span>${t("seconds")}</span></div>`)}`;
   $("#set-opds").innerHTML = `<h2>${t("KOReader / OPDS")}</h2><div class="sub">${t("What your e-reader sees in the catalog.")}</div>
     ${setRow(t("When a book has EPUB and KEPUB"), t("KEPUB is the Kobo-optimised format.") + " " + def("OPDS_FORMAT"), selectHTML("sv-OPDS_FORMAT", [["both", t("Offer both")], ["kepub", t("Offer only KEPUB")], ["epub", t("Offer only EPUB")]], cfg.OPDS_FORMAT.value))}
-    ${setRow(t("Books per page"), def("OPDS_PAGE_SIZE"), selectHTML("sv-OPDS_PAGE_SIZE", [10, 20, 30, 50, 100, 200].map((n) => [n, n]), cfg.OPDS_PAGE_SIZE.value))}`;
+    ${setRow(t("Books per page"), def("OPDS_PAGE_SIZE"), selectHTML("sv-OPDS_PAGE_SIZE", [10, 20, 30, 50, 100, 200].map((n) => [n, n]), cfg.OPDS_PAGE_SIZE.value))}
+    ${setRow(t("Make a KEPUB for new EPUBs"), t("A Kobo-format copy (kepubify) next to every newly imported EPUB. For books already in the library: select them and use “Make KEPUB”.") + " " + def("AUTO_KEPUB", yes(cfg.AUTO_KEPUB.default)) + `<div id="kepub-state" class="hint"></div>`, toggleHTML("sv-AUTO_KEPUB", cfg.AUTO_KEPUB.value))}`;
+  api("/api/kepub").then((k) => {
+    const el = $("#kepub-state"); if (!el) return;
+    el.innerHTML = !k.available ? `⚠ ${t("kepubify isn't installed in this container – rebuild the image")}`
+      : [k.queued ? t("{0} waiting to be converted", k.queued) : "", k.failed.length ? `${t("{0} failed", k.failed.length)} <button class="link-btn" id="kepub-retry">${t("Try again")}</button>` : ""].filter(Boolean).join(" · ");
+    $("#kepub-retry")?.addEventListener("click", async () => { await api("/api/kepub", { method: "POST", json: { retry_failed: true } }); toast(t("Queued again")); renderServerSettings(state.stats); });
+  }).catch(() => {});
   const save = async (k, v) => {
     try { await api("/api/settings", { method: "PUT", json: { [k]: v } }); toast(t("Saved")); state.stats = await api("/api/stats"); renderServerSettings(state.stats); }
     catch (e) { toast(e.message, true); renderServerSettings(stats); }
@@ -2533,7 +2749,20 @@ function init() {
   window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("#dropzone").classList.remove("show"); uploadFiles(e.dataTransfer.files); });
 
   window.addEventListener("hashchange", router);
-  loadSidebar().then(() => { router(); pollShelfmark(); });
+  $("#bulk-kepub").onclick = async () => {
+    try {
+      const r = await api("/api/kepub", { method: "POST", json: { book_ids: [...state.selected] } });
+      if (!r.available) toast(t("kepubify isn't installed in this container – rebuild the image"), true);
+      else toast(t("KEPUB queued for {0} books – they appear within a few minutes", r.added));
+      clearSelection();
+    } catch (e) { toast(e.message, true); }
+  };
+  api("/api/me").then((me) => {
+    state.me = me;
+    document.body.classList.toggle("not-admin", !me.is_admin);
+    $("#me-line").innerHTML = me.auth ? `<span class="notranslate">👤 ${esc(me.username)}</span> <button class="link-like" id="logout">${t("Log out")}</button>` : "";
+    $("#logout")?.addEventListener("click", async () => { await api("/api/logout", { method: "POST" }).catch(() => {}); location.href = "/login"; });
+  }).catch(() => {}).finally(() => loadSidebar().then(() => { router(); if (state.me?.is_admin !== false) pollShelfmark(); }));
   pollDownloads();
   watchTagSync(false);
 }
