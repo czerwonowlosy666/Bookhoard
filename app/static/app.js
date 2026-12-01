@@ -213,6 +213,7 @@ function markActiveNav() {
   const r = state.route;
   const navRoute = r === "library" && state.filters?.series ? "series" : ({ author: "authors", shelves: "", book: "" }[r] ?? r);
   $$(".nav a").forEach((a) => a.classList.toggle("active", navRoute === a.dataset.nav && !state.filters.shelf));
+  $$("#tabbar [data-tab]").forEach((a) => a.classList.toggle("active", navRoute === a.dataset.tab && !state.filters.shelf));
   $$(".shelf-list a").forEach((a) => a.classList.toggle("active", r === "shelf" && String(state.filters.shelf) === a.dataset.shelf));
   $("#settings-btn")?.classList.toggle("active", r === "settings");
 }
@@ -238,6 +239,7 @@ async function router() {
   if (route === "downloads") return renderDownloads();
   if (route === "settings") return renderSettings();
   if (route === "stats") return renderStats(params);
+  if (route === "wrapped") return renderWrapped(params);
   if (route === "authors") return renderAuthors();
   if (route === "series") return renderSeriesPage(params);
   if (route === "author") return renderAuthor(params.name || "");
@@ -945,6 +947,7 @@ async function renderReader(id) {
         <button class="icon-btn" id="r-more" title="Font and layout" aria-label="Font and layout">Aa</button>
       </div>
       <div class="reader-pop" id="r-pop" hidden>
+        <label class="r-theme-pick">${t("Theme")}<select id="r-theme-sel">${Object.keys(READER_THEMES).map((x) => `<option value="${x}" ${x === prefs.theme ? "selected" : ""}>${t(x[0].toUpperCase() + x.slice(1))}</option>`).join("")}</select></label>
         <label>Font<select id="r-font">${Object.keys(READER_FONTS).map((f) => `<option value="${f}" ${f === prefs.font ? "selected" : ""}>${{ serif: "Serif", book: "Book (Palatino)", sans: "Sans-serif", mono: "Monospace" }[f]}</option>`).join("")}</select></label>
         <label>Line spacing<select id="r-line">${[1.4, 1.65, 1.9, 2.2].map((v) => `<option value="${v}" ${v === Number(prefs.line) ? "selected" : ""}>${{ 1.4: "Tight", 1.65: "Normal", 1.9: "Relaxed", 2.2: "Wide" }[v]}</option>`).join("")}</select></label>
         <label>Page width<select id="r-width">${Object.keys(READER_WIDTHS).map((w) => `<option value="${w}" ${w === prefs.width ? "selected" : ""}>${{ narrow: "Narrow", normal: "Normal", wide: "Wide" }[w]}</option>`).join("")}</select></label>
@@ -961,7 +964,7 @@ async function renderReader(id) {
   const styleFor = () => {
     const t = READER_THEMES[prefs.theme];
     return `html { font-size: ${prefs.size}% !important; background: ${t.bg} !important; }
-      body { max-width: ${READER_WIDTHS[prefs.width] || "40em"} !important; margin: 0 auto !important; padding: 2.2em 1.6em 4em !important; line-height: ${prefs.line} !important;
+      body { max-width: ${READER_WIDTHS[prefs.width] || "40em"} !important; margin: 0 auto !important; padding: ${innerWidth < 600 ? "1.3em 1.1em 4em" : "2.2em 1.6em 4em"} !important; line-height: ${prefs.line} !important;
              background: ${t.bg} !important; color: ${t.fg} !important; font-family: ${READER_FONTS[prefs.font] || READER_FONTS.serif} !important; }
       body p, body div, body span, body li { font-family: inherit !important; line-height: inherit !important; }
       body * { color: inherit !important; background-color: transparent !important; }
@@ -1020,6 +1023,19 @@ async function renderReader(id) {
     }
     doc.addEventListener("scroll", savePos, { passive: true });
     doc.addEventListener("keydown", readerKeys);
+    // phones: swipe sideways for the next/previous chapter, tap the middle to hide the bars
+    let sx = null, sy = 0, st0 = 0;
+    doc.addEventListener("touchstart", (e) => { const p = e.touches[0]; sx = p.clientX; sy = p.clientY; st0 = Date.now(); }, { passive: true });
+    doc.addEventListener("touchend", (e) => {
+      if (sx === null) return;
+      const p = e.changedTouches[0], dx = p.clientX - sx, dy = p.clientY - sy, quick = Date.now() - st0 < 600;
+      sx = null;
+      if (quick && Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.8) { if (dx < 0 && idx < spine.length - 1) go(idx + 1); else if (dx > 0 && idx > 0) go(idx - 1); return; }
+      if (quick && Math.abs(dx) < 10 && Math.abs(dy) < 10 && !e.target.closest?.("a")) {
+        const w = frame.clientWidth;
+        if (p.clientX > w * 0.3 && p.clientX < w * 0.7) $(".reader")?.classList.toggle("immersive");
+      }
+    }, { passive: true });
     savePos();
   });
   const readerKeys = (e) => {
@@ -1046,18 +1062,23 @@ async function renderReader(id) {
   $("#r-line").onchange = (e) => setPref("line", Number(e.target.value));
   $("#r-width").onchange = (e) => setPref("width", e.target.value);
   $("#r-justify").onchange = (e) => setPref("justify", e.target.checked);
-  $("#r-theme").onclick = (e) => {
-    const t = e.target.closest("button")?.dataset.t; if (!t) return;
+  const setReaderTheme = (t) => {
     prefs.theme = t; saveReaderPrefs(prefs);
     $$("#r-theme button").forEach((b) => b.classList.toggle("active", b.dataset.t === t));
+    $("#r-theme-sel").value = t;
     $(".reader").dataset.theme = t; applyStyle();
   };
+  $("#r-theme").onclick = (e) => { const t = e.target.closest("button")?.dataset.t; if (t) setReaderTheme(t); };
+  $("#r-theme-sel").onchange = (e) => setReaderTheme(e.target.value);
   go(idx, "", restore);
 }
 
 /* ───────────────────────── book page ───────────────────────── */
 function openBook(id) { location.hash = `#/book/${id}`; }
 function closeDrawer() { location.hash = state.lastListHash || "#/library"; }
+function isStandalone() {
+  return window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+}
 function readingLine(r) {
   if (!r || (!r.finished && !(r.percentage > 0))) return "";
   const when = new Date((r.finished_at || r.updated_at) * 1000).toLocaleDateString(LANG);
@@ -2230,6 +2251,17 @@ async function renderSettings() {
   <div class="settings">
     <section class="set-card" id="set-account"><h2>${t("Account & KOReader sync")}</h2><div class="loading"><span class="spinner"></span></div></section>
 
+    <section class="set-card"><h2>${t("App on your phone")}</h2><div class="sub">${t("Bookhoard can be installed like an app: its own icon on the home screen, full screen, without the browser bar.")}</div>
+      ${isStandalone() ? `<div class="notice">✓ ${t("You're using the installed app.")}</div>` : `
+      <div class="set-tools"><button class="btn primary" id="set-install" ${state.installPrompt ? "" : "hidden"}>📲 ${t("Install Bookhoard")}</button></div>
+      <ul class="install-help">
+        <li><b>iPhone / iPad (Safari):</b> ${t("tap Share ⬆ → “Add to Home Screen”.")}</li>
+        <li><b>Android (Chrome):</b> ${t("menu ⋮ → “Install app” (or “Add to Home screen”).")}</li>
+        <li><b>${t("Computer")} (Chrome / Edge):</b> ${t("the install icon at the right of the address bar.")}</li>
+      </ul>
+      ${location.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(location.hostname) ? `<div class="hint">⚠ ${t("Full installation (offline page, faster loading) needs HTTPS – e.g. through Tailscale or a reverse proxy. Over plain http:// you can still add it to the home screen.")}</div>` : ""}`}
+    </section>
+
     <section class="set-card"><h2>${t("Appearance")}</h2><div class="sub">${t("Theme, colours and layout.")}</div>
       ${setRow(t("Language"), "", segmented("set-lang", [["pl", "Polski"], ["en", "English"]], LANG).replace('class="theme-switch"', 'class="theme-switch notranslate"'))}
       ${setRow(t("Theme"), "", segmented("set-theme", [["light", "☀ " + t("Light")], ["auto", t("Auto"), t("Follow the system")], ["dark", "☾ " + t("Dark")]], theme))}
@@ -2358,6 +2390,11 @@ async function renderSettings() {
   $("#set-dupes").onclick = duplicatesDialog;
   $("#set-sync").onclick = () => $("#sync-tags").click();
 
+  $("#set-install")?.addEventListener("click", async () => {
+    const p = state.installPrompt; if (!p) return;
+    p.prompt(); const r = await p.userChoice.catch(() => null);
+    if (r?.outcome === "accepted") { state.installPrompt = null; toast(t("Installed")); }
+  });
   renderAccount();
   if (state.me?.is_admin === false) return;
   renderUsers();
@@ -2387,7 +2424,7 @@ async function renderStats(params = {}) {
   const empty = !st.pages && !st.finished_count;
   view.innerHTML = `<div class="view-head"><div><h1>📊 ${t("Statistics")}</h1>
       <div class="sub">${t("From KOReader's progress sync and the web reader. Pages and time are estimates.")}</div></div>
-      <div class="actions">${selectHTML("st-year", st.years.map((y) => [y, y]), st.year)}</div></div>
+      <div class="actions"><a class="btn primary" href="${link("wrapped", { year: st.year })}">✨ ${t("Year in review")}</a>${selectHTML("st-year", st.years.map((y) => [y, y]), st.year)}</div></div>
     ${empty ? `<div class="notice">${t("Nothing yet for this year. Connect KOReader's progress sync (Settings → Account & KOReader sync), read a little, and the numbers appear here.")}</div>` : ""}
     <div class="stat-tiles">
       <div class="stat-tile"><div class="v">${st.finished_count}</div><div class="l">${t("books finished")}</div></div>
@@ -2413,6 +2450,116 @@ async function renderStats(params = {}) {
     try { await api("/api/reading/goal", { method: "PUT", json: { year: st.year, books: Number($("#goal-n").value || 0) } }); renderStats({ year: st.year }); }
     catch (e) { toast(e.message, true); }
   };
+}
+
+/* ───────────────────────── year in review ───────────────────────── */
+const MONTHS_FULL = () => LANG === "pl"
+  ? ["styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec", "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"]
+  : ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const WEEKDAYS = () => LANG === "pl" ? ["poniedziałki", "wtorki", "środy", "czwartki", "piątki", "soboty", "niedziele"]
+  : ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
+async function renderWrapped(params = {}) {
+  markActiveNav();
+  const view = $("#view");
+  view.innerHTML = `<div class="loading"><span class="spinner"></span> Loading…</div>`;
+  let w;
+  try { w = await api("/api/reading/wrapped" + (params.year ? `?year=${params.year}` : "")); }
+  catch (e) { view.innerHTML = `<div class="empty-state">${esc(e.message)}</div>`; return; }
+  state.wrapped = w;
+  const hours = Math.round(w.minutes / 60);
+  const covers = w.books.slice(0, 15).map((b) => b.cover ? `<img src="/api/books/${b.id}/cover?thumb=1" alt="">` : `<div class="wc-blank" style="background:${b.cover_color || "#555"}"></div>`).join("");
+  const fav = w.top_authors[0], genre = w.top_tags[0];
+  const slide = (cls, inner) => `<section class="wslide ${cls}">${inner}</section>`;
+  view.innerHTML = `<div class="wrapped">
+    <div class="wrapped-top"><a class="back-link" href="${link("stats", { year: w.year })}">‹ ${t("Statistics")}</a>
+      <div class="actions">${selectHTML("w-year", w.years.map((y) => [y, y]), w.year)}
+        <button class="btn primary" id="w-image">⬇ ${t("Save as image")}</button>${navigator.share ? `<button class="btn" id="w-share">↗ ${t("Share")}</button>` : ""}</div></div>
+    ${!w.finished_count && !w.pages ? `<div class="notice">${t("Nothing read yet in {0} – the year in review fills in as KOReader syncs your reading.", w.year)}</div>` : ""}
+    ${slide("w1", `<div class="k">${esc(t("Your {0} in books", w.year))}</div>
+      <div class="big">${w.finished_count}</div><div class="l">${esc(finishedLabel(w.finished_count))}</div>
+      ${w.goal ? `<div class="sub2">${esc(t("Goal: {0} – {1}%", w.goal, Math.min(999, Math.round((w.finished_count / w.goal) * 100))))}</div>` : ""}
+      ${covers ? `<div class="wcovers">${covers}</div>` : ""}`)}
+    ${slide("w2", `<div class="pair"><div><div class="big">${w.pages.toLocaleString(LANG)}</div><div class="l">${t("pages")}</div></div>
+      <div><div class="big">${hours}</div><div class="l">${t("hours of reading")}</div></div></div>
+      <div class="pair"><div><div class="big">${w.days_read}</div><div class="l">${t("days with a book")}</div></div>
+      <div><div class="big">${w.best_streak}</div><div class="l">${t("days in a row – best streak")}</div></div></div>
+      ${w.best_month ? `<div class="sub2">${esc(t("Most pages in {0}", MONTHS_FULL()[w.best_month - 1]))}${w.weekday != null ? " · " + esc(t("you read most on {0}", WEEKDAYS()[w.weekday])) : ""}</div>` : ""}`)}
+    ${fav || genre ? slide("w3", `${fav ? `<div class="k">${t("Author of the year")}</div><div class="name">${esc(an(fav.name))}</div><div class="l">${esc(t(plural(fav.count, "book")))}</div>` : ""}
+      ${w.top_tags.length ? `<div class="k" style="margin-top:28px">${t("Favourite genres")}</div><div class="chips-w">${w.top_tags.map((x) => `<span>${esc(x.name)} <b>${x.count}</b></span>`).join("")}</div>` : ""}`) : ""}
+    ${w.longest_book || w.fastest ? slide("w4", `${w.longest_book ? `<div class="k">${t("Longest book")}</div><div class="name">${esc(w.longest_book.title)}</div><div class="l">${esc(t("{0} pages", w.longest_book.pages))} · ${esc(authorsText(w.longest_book.authors, ""))}</div>` : ""}
+      ${w.fastest ? `<div class="k" style="margin-top:28px">${t("Read fastest")}</div><div class="name">${esc(w.fastest.title)}</div><div class="l">${esc(t(plural(w.fastest.days, "day")))}</div>` : ""}
+      ${w.first ? `<div class="k" style="margin-top:28px">${t("First and last of the year")}</div><div class="l">${esc(w.first.title)} → ${esc(w.last.title)}</div>` : ""}`) : ""}
+    ${w.books.length ? `<div class="row-head"><h2>${t("Finished in {0}", w.year)}</h2></div><div class="grid">${w.books.map((b) => cardHTML(b)).join("")}</div>` : ""}
+  </div>`;
+  $("#w-year").onchange = (e) => { location.hash = link("wrapped", { year: e.target.value }); };
+  $("#w-image").onclick = async () => {
+    try { const blob = await wrappedImage(w); downloadBlob(blob, `bookhoard-${w.year}.png`); } catch (e) { toast(e.message, true); }
+  };
+  $("#w-share")?.addEventListener("click", async () => {
+    try {
+      const blob = await wrappedImage(w);
+      const file = new File([blob], `bookhoard-${w.year}.png`, { type: "image/png" });
+      if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: t("Your {0} in books", w.year) });
+      else downloadBlob(blob, file.name);
+    } catch (e) { if (e.name !== "AbortError") toast(e.message, true); }
+  });
+}
+function finishedLabel(n) {
+  if (LANG !== "pl") return n === 1 ? "book finished" : "books finished";
+  const f = n === 1 ? 0 : (n % 10 >= 2 && n % 10 <= 4 && !(n % 100 >= 12 && n % 100 <= 14)) ? 1 : 2;
+  return ["przeczytana książka", "przeczytane książki", "przeczytanych książek"][f];
+}
+function downloadBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+async function wrappedImage(w) {
+  // a 1080×1920 picture (phone "story" size) drawn on a canvas – covers come from this server
+  const W = 1080, H = 1920, c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  const css = getComputedStyle(document.documentElement);
+  const accent = css.getPropertyValue("--accent").trim() || "#f2473f";
+  const grad = g.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, "#14171f"); grad.addColorStop(0.55, "#1f2433"); grad.addColorStop(1, accent);
+  g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  const font = (wgt, px) => `${wgt} ${px}px -apple-system, "Segoe UI", Inter, Roboto, sans-serif`;
+  const text = (s, x, y, wgt, px, color = "#fff", align = "left", maxW = W - 160) => {
+    g.font = font(wgt, px); g.fillStyle = color; g.textAlign = align;
+    let str = String(s);
+    while (g.measureText(str).width > maxW && str.length > 3) str = str.slice(0, -2) + "…";
+    g.fillText(str, x, y);
+  };
+  text("BOOKHOARD", 80, 130, 800, 34, "rgba(255,255,255,.6)");
+  text(t("Your {0} in books", w.year), 80, 220, 800, 64);
+  text(String(w.finished_count), 80, 430, 900, 210);
+  text(finishedLabel(w.finished_count), 80, 500, 600, 46, "rgba(255,255,255,.85)");
+  // covers
+  const books = w.books.filter((b) => b.cover).slice(0, 12);
+  const imgs = await Promise.all(books.map((b) => new Promise((res) => {
+    const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = `/api/books/${b.id}/cover?thumb=1`;
+  })));
+  const cw = 200, ch = 300, gap = 26, cols = 4, x0 = (W - (cols * cw + (cols - 1) * gap)) / 2;
+  imgs.filter(Boolean).forEach((im, i) => {
+    const x = x0 + (i % cols) * (cw + gap), y = 580 + Math.floor(i / cols) * (ch + gap);
+    g.save(); g.shadowColor = "rgba(0,0,0,.45)"; g.shadowBlur = 24; g.shadowOffsetY = 10;
+    g.beginPath(); g.roundRect ? g.roundRect(x, y, cw, ch, 12) : g.rect(x, y, cw, ch); g.fillStyle = "#333"; g.fill(); g.restore();
+    g.save(); g.beginPath(); g.roundRect ? g.roundRect(x, y, cw, ch, 12) : g.rect(x, y, cw, ch); g.clip();
+    const s = Math.max(cw / im.width, ch / im.height); g.drawImage(im, x + (cw - im.width * s) / 2, y + (ch - im.height * s) / 2, im.width * s, im.height * s); g.restore();
+  });
+  const rows = Math.ceil(Math.min(12, imgs.filter(Boolean).length) / cols);
+  let y = 580 + rows * (ch + gap) + 130;
+  if (!rows) y = 680;
+  const stat = (v, l, x) => { text(v, x, y, 900, 92); text(l, x, y + 56, 600, 32, "rgba(255,255,255,.75)", "left", 420); };
+  stat(w.pages.toLocaleString(LANG), t("pages"), 80); stat(String(Math.round(w.minutes / 60)), t("hours of reading"), 560);
+  y += 190;
+  stat(String(w.days_read), t("days with a book"), 80); stat(String(w.best_streak), t("days in a row"), 560);
+  y += 190;
+  const fav = w.top_authors[0];
+  if (fav && y < H - 200) { text(t("Author of the year"), 80, y, 700, 32, "rgba(255,255,255,.7)"); text(an(fav.name), 80, y + 64, 800, 56); y += 150; }
+  if (w.top_tags.length && y < H - 140) { text(t("Favourite genres"), 80, y, 700, 32, "rgba(255,255,255,.7)"); text(w.top_tags.slice(0, 3).map((x) => x.name).join(" · "), 80, y + 60, 800, 46); }
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't make the image"))), "image/png"));
 }
 
 /* ───────────────────────── duplicates ───────────────────────── */
@@ -2749,6 +2896,14 @@ function init() {
   window.addEventListener("drop", (e) => { e.preventDefault(); dragDepth = 0; $("#dropzone").classList.remove("show"); uploadFiles(e.dataTransfer.files); });
 
   window.addEventListener("hashchange", router);
+  // phone tab bar
+  const ts = $("#tab-series"); if (ts) ts.textContent = t("Series|page");
+  $("#tab-more").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("show"); };
+  // installable app (PWA): a service worker for offline/caching, and an install button in Settings
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); state.installPrompt = e; $("#set-install")?.removeAttribute("hidden"); });
   $("#bulk-kepub").onclick = async () => {
     try {
       const r = await api("/api/kepub", { method: "POST", json: { book_ids: [...state.selected] } });

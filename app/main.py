@@ -22,7 +22,7 @@ STATIC = Path(__file__).parent / "static"
 # ------------------------------------------------------------------ auth
 
 SESSION_COOKIE = "bookhoard_session"
-PUBLIC = ("/healthz", "/manifest.webmanifest", "/favicon.ico", "/login", "/api/login")
+PUBLIC = ("/healthz", "/manifest.webmanifest", "/favicon.ico", "/login", "/api/login", "/sw.js")
 # what a non-admin may change; everything else that isn't a read is for admins
 USER_WRITES = ("/api/shelves", "/api/reading", "/api/me", "/api/logout")
 ADMIN_READS = ("/api/settings", "/api/backup", "/api/users", "/api/maintenance", "/api/shelfmark", "/api/ingest",
@@ -1134,6 +1134,11 @@ def reading_stats():
     return jsonify(reading.stats(uid(), request.args.get("year", type=int)))
 
 
+@api.get("/api/reading/wrapped")
+def reading_wrapped():
+    return jsonify(reading.wrapped(uid(), request.args.get("year", type=int)))
+
+
 @api.put("/api/reading/goal")
 def reading_goal():
     d = request.get_json(force=True) or {}
@@ -1330,11 +1335,24 @@ def create_app(start_background: bool = True) -> Flask:
 
     @app.get("/manifest.webmanifest")
     def manifest():
-        return jsonify({"name": config.APP_NAME, "short_name": config.APP_NAME, "start_url": "/",
-                        "display": "standalone", "background_color": "#fbf8f1",
-                        "theme_color": "#1c2b3f",
-                        "icons": [{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png"},
-                                  {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png"}]})
+        name = config.APP_NAME
+        return jsonify({"id": "/", "name": name, "short_name": name, "start_url": "/#/library", "scope": "/",
+                        "description": "Your e-book library: KOReader sync, lubimyczytac metadata, Shelfmark downloads",
+                        "display": "standalone", "display_override": ["standalone", "minimal-ui"],
+                        "orientation": "any", "lang": "pl", "background_color": "#fbf8f1", "theme_color": "#1c2b3f",
+                        "icons": [{"src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                                  {"src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                                  {"src": "/static/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+                                  {"src": "/static/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
+                        "shortcuts": [{"name": "Czytaj dalej", "url": "/#/library", "icons": [{"src": "/static/icon-192.png", "sizes": "192x192"}]},
+                                      {"name": "Statystyki", "url": "/#/stats", "icons": [{"src": "/static/icon-192.png", "sizes": "192x192"}]}]})
+
+    @app.get("/sw.js")
+    def service_worker():
+        # the app's service worker, from the root so it covers the whole site
+        body = (STATIC / "sw.js").read_text(encoding="utf-8").replace("__VERSION__", version)
+        return Response(body, mimetype="application/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
     if start_background:
         library.start_watcher()

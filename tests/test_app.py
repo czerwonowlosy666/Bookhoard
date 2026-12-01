@@ -1996,3 +1996,27 @@ def test_find_duplicates():
     assert not any(a in [x["id"] for x in g["books"]] for g in c.get("/api/duplicates", headers=AUTH).json)
     for i in (a, b, x):
         library.delete_book(i)
+
+
+def test_year_in_review_and_pwa():
+    import time as _t
+    from app import reading
+    c = client()
+    admin = c.get("/api/me", headers=AUTH).json["id"]
+    a = library.import_file(make_epub(TMP / "wr" / "a.epub", "Długa książka", "Anna Autorka", color=(9, 9, 9)), move=True)
+    b = library.import_file(make_epub(TMP / "wr" / "b.epub", "Krótka książka", "Anna Autorka", color=(8, 8, 8)), move=True)
+    db.update_book(a, {"pages": 800, "tags": ["Fantasy"]}); db.update_book(b, {"pages": 120, "tags": ["Fantasy", "Horror"]})
+    now = _t.time()
+    for bid, t0 in ((a, now - 20 * 86400), (b, now - 2 * 86400)):
+        reading.update(admin, bid, 0.1, at=t0); reading.update(admin, bid, 1.0, at=t0 + 86400)
+    w = c.get("/api/reading/wrapped", headers=AUTH).json
+    assert w["finished_count"] >= 2 and w["top_authors"][0]["name"] == "Anna Autorka"
+    assert w["top_tags"][0] == {"name": "Fantasy", "count": 2}
+    assert w["longest_book"]["id"] == a and w["fastest"]["days"] == 1 and w["best_streak"] >= 2
+    # installable app: manifest + service worker
+    m = client().get("/manifest.webmanifest").json
+    assert m["display"] == "standalone" and any(i["purpose"] == "maskable" for i in m["icons"])
+    sw = client().get("/sw.js")
+    assert sw.status_code == 200 and "__VERSION__" not in sw.get_data(as_text=True) and "javascript" in sw.headers["Content-Type"]
+    for bid in (a, b):
+        db.execute("DELETE FROM reading WHERE book_id = ?", (bid,)); library.delete_book(bid)

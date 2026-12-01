@@ -8,6 +8,10 @@
 <link rel="icon" href="/static/icon-32.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Bookhoard">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <script>
@@ -89,6 +93,14 @@
     <section id="view" class="view"></section>
   </main>
 </div>
+
+<nav class="tabbar" id="tabbar" aria-label="Menu">
+  <a href="#/library" data-tab="library"><i>📚</i><span>Library</span></a>
+  <a href="#/authors" data-tab="authors"><i>✒</i><span>Authors</span></a>
+  <a href="#/series" data-tab="series"><i>📖</i><span class="notranslate" id="tab-series">Series</span></a>
+  <a href="#/stats" data-tab="stats"><i>📊</i><span>Statistics</span></a>
+  <button type="button" data-tab="more" id="tab-more"><i>☰</i><span>More</span></button>
+</nav>
 
 <div class="bulkbar" id="bulkbar" hidden>
   <span id="bulk-count"></span>

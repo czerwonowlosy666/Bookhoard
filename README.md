@@ -107,6 +107,12 @@ Bookhoard is also a KOReader progress-sync server:
 
 KOReader then sends your position when you close a book or the Kobo sleeps. Several devices stay in step, and Bookhoard shows the progress in *Continue reading*, on the book page (✓ finished at 99 %) and on the **Statistics** page: books finished per year, a reading goal, estimated pages and reading time per month, days with reading and the current streak. Books are recognised by KOReader's file fingerprint, so they must have been downloaded from Bookhoard (OPDS). The web reader reports its position too.
 
+**Year in review**: Statistics → ✨ *Year in review* – books finished (with covers), pages, hours, best streak, author of the year, favourite genres, longest and fastest read. *Save as image* makes a 1080×1920 picture (phone "story" size); on phones *Share* sends it straight to an app.
+
+## On your phone (installable app)
+
+Bookhoard is a PWA: on the iPhone tap Share → *Add to Home Screen*, on Android Chrome ⋮ → *Install app*. It then opens full screen with its own icon, a tab bar at the bottom and a phone-friendly reader (swipe sideways for the next/previous chapter, tap the middle for full screen). Covers and the app files are cached, and an offline page shows when the server can't be reached. The service worker needs HTTPS (e.g. Tailscale or a reverse proxy); over plain `http://` it can still be added to the home screen.
+
 ## Users
 
 Settings → **Users** (admins): add people with their own password. Each user has their own shelves, reading progress, statistics and KOReader sync; the library itself is shared. Only admins can edit, delete, import or download into the library and change settings. With users set up the web UI has a login page (sessions last 90 days); OPDS and scripts keep using HTTP Basic auth with the same user name and password. `APP_USER` / `APP_PASSWORD` from the template is always the first admin and keeps working.

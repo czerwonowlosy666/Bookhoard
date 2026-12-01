@@ -248,3 +248,55 @@ def stats(user_id: int, year: int | None = None) -> dict:
         "months": months,
         "reading_now": len(in_progress(user_id)),
     }
+
+
+def wrapped(user_id: int, year: int | None = None) -> dict:
+    """The year in review: totals plus the highlights (favourite author and genre, longest book,
+    fastest read, best month, longest streak)."""
+    base = stats(user_id, year)
+    year = base["year"]
+    books = []
+    for f in base["finished"]:
+        b = db.get_book(f["id"]) or {}
+        r = get(user_id, f["id"]) or {}
+        days = None
+        if r.get("started_at") and r.get("finished_at"):
+            days = max(1, round((r["finished_at"] - r["started_at"]) / 86400))
+        books.append({**f, "pages": b.get("pages"), "tags": b.get("tags") or [], "series": b.get("series"), "days": days})
+    authors: dict[str, int] = {}
+    tags: dict[str, int] = {}
+    for b in books:
+        for a in b["authors"][:1]:
+            authors[a] = authors.get(a, 0) + 1
+        for t in b["tags"]:
+            tags[t] = tags.get(t, 0) + 1
+    top = lambda d, n: [{"name": k, "count": v} for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
+    with_pages = [b for b in books if b.get("pages")]
+    timed = [b for b in books if b.get("days")]
+    # longest streak inside the year
+    start = dt.date(year, 1, 1)
+    end = dt.date(year, 12, 31)
+    days = sorted({dt.datetime.fromtimestamp(r[0]).date() for r in
+                   db.query("SELECT at FROM reading_events WHERE user_id = ? AND delta > 0", (user_id,))
+                   if start <= dt.datetime.fromtimestamp(r[0]).date() <= end})
+    best_streak, run = 0, 0
+    for i, d in enumerate(days):
+        run = run + 1 if i and (d - days[i - 1]).days == 1 else 1
+        best_streak = max(best_streak, run)
+    weekdays = [0] * 7
+    for d in days:
+        weekdays[d.weekday()] += 1
+    best_month = max(base["months"], key=lambda m: m["pages"]) if base["pages"] else None
+    return {
+        **base,
+        "books": books,
+        "top_authors": top(authors, 3),
+        "top_tags": top(tags, 5),
+        "longest_book": max(with_pages, key=lambda b: b["pages"]) if with_pages else None,
+        "fastest": min(timed, key=lambda b: b["days"]) if timed else None,
+        "best_month": best_month["month"] if best_month and best_month["pages"] else None,
+        "best_streak": best_streak,
+        "weekday": max(range(7), key=lambda i: weekdays[i]) if days else None,
+        "first": books[-1] if books else None,
+        "last": books[0] if books else None,
+    }
